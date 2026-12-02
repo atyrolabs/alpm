@@ -4584,10 +4584,11 @@ function renderSetup() {
       try {
         const res = await fetch("/api/setup/admin", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ username, email, password })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Setup failed.");
 
         toast("Master Administrator created successfully! Please sign in.", "success");

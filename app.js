@@ -1165,13 +1165,14 @@ function csrf(req, res, next) {
 }
 
 app.use("/api", async (req, res, next) => {
-  // Only public endpoints bypass authentication. Note: /setup/status is public, but setup creation is strictly guarded.
+  // Only public endpoints bypass authentication. Setup creation is strictly guarded inside /setup/admin via isSetupLocked().
   const publicApiPaths = [
     "/auth/login",
     "/auth/register",
     "/health",
     "/settings",
     "/setup/status",
+    "/setup/admin",
     "/auth/2fa/verify",
     "/auth/2fa/resend",
     "/auth/forgot-password/request",
@@ -2044,7 +2045,7 @@ app.post("/api/setup/admin", loginLimiter, async (req, res) => {
       return res.status(403).json({ error: "Access denied. Initial setup is permanently locked and cannot be re-run." });
     }
     const username = validateString(req.body.username, "Username", 80);
-    const email = validateString(req.body.email, "Email", 120);
+    const email = validateString(req.body.email, "Email", 120).toLowerCase();
     const password = validateString(req.body.password, "Password", 200);
 
     if (username.length < 3) return res.status(400).json({ error: "Username must be at least 3 characters." });
@@ -2058,7 +2059,8 @@ app.post("/api/setup/admin", loginLimiter, async (req, res) => {
     console.log(`[SETUP] Initial administrator account created via Web Setup: ${username} (${email})`);
     res.json({ ok: true, message: "Administrator account created successfully! Please sign in." });
   } catch (err) {
-    res.status(err.status || 500).json({ error: err.message || "Failed to create administrator account." });
+    const status = String(err.message || "").includes("UNIQUE") ? 409 : (err.status || 500);
+    res.status(status).json({ error: err.message || "Failed to create administrator account." });
   }
 });
 
