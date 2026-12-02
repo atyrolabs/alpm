@@ -9,6 +9,14 @@ const crypto = require("crypto");
 const axios = require("axios");
 const https = require("https");
 const http = require("http");
+const dns = require("dns");
+const net = require("net");
+if (typeof net.setDefaultAutoSelectFamily === "function") {
+  try { net.setDefaultAutoSelectFamily(true); } catch {}
+}
+if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
+  try { net.setDefaultAutoSelectFamilyAttemptTimeout(800); } catch {}
+}
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const path = require("path");
@@ -1375,15 +1383,261 @@ function buildIpConfig(ip4Type, rawIp4, rawGw4, ip6Type, rawIp6, rawGw6) {
 
   return { ip4, gw4, ip6, gw6, ip4Type: cleanIp4Type, ip6Type: cleanIp6Type };
 }
-function nodeClient(node) {
+const CLOUDFLARE_HTTPS_PORTS = [443, 8443, 2096, 2087, 2083, 2053];
+const CLOUDFLARE_V4_RANGES = [
+  ["173.245.48.0", 20], ["103.21.244.0", 22], ["103.22.200.0", 22], ["103.31.4.0", 22],
+  ["141.101.64.0", 18], ["108.162.192.0", 18], ["190.93.240.0", 20], ["188.114.96.0", 20],
+  ["197.234.240.0", 22], ["198.41.128.0", 17], ["162.158.0.0", 15], ["104.16.0.0", 13],
+  ["104.24.0.0", 14], ["172.64.0.0", 13], ["131.0.72.0", 22]
+];
+const CLOUDFLARE_V6_PREFIXES = [
+  "2400:cb00:", "2606:4700:", "2803:f800:", "2405:b500:", "2405:8100:", "2a06:98c0:", "2c0f:f248:"
+];
+
+function ipV4ToInt(ip) {
+  const parts = String(ip).split(".").map(Number);
+  if (parts.length !== 4 || parts.some(n => Number.isNaN(n) || n < 0 || n > 255)) return null;
+  return (((parts[0] << 24) >>> 0) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+}
+
+function isCloudflareIp(ip) {
+  const addr = String(ip || "").trim().toLowerCase();
+  if (!addr) return false;
+  if (net.isIPv4(addr)) {
+    const ipInt = ipV4ToInt(addr);
+    if (ipInt === null) return false;
+    return CLOUDFLARE_V4_RANGES.some(([base, bits]) => {
+      const baseInt = ipV4ToInt(base);
+      const mask = bits === 0 ? 0 : (~((1 << (32 - bits)) - 1)) >>> 0;
+      return (ipInt & mask) === (baseInt & mask);
+    });
+  }
+  if (net.isIPv6(addr)) {
+    return CLOUDFLARE_V6_PREFIXES.some(p => addr.startsWith(p));
+  }
+  return false;
+}
+
+function lookupIpv4Fallback(hostname, options, cb) {
+  let opts = options;
+  let callback = cb;
+  if (typeof opts === "function") {
+    callback = opts;
+    opts = {};
+  }
+  dns.lookup(hostname, { ...opts, family: 4 }, (err, address, family) => {
+    if (!err && address) {
+      if (opts && opts.all) return callback(null, Array.isArray(address) ? address : [{ address, family: 4 }]);
+      return callback(null, address, 4);
+    }
+    dns.resolve4(hostname, (rErr, addrs) => {
+      if (!rErr && Array.isArray(addrs) && addrs.length) {
+        if (opts && opts.all) return callback(null, addrs.map(a => ({ address: a, family: 4 })));
+        return callback(null, addrs[0], 4);
+      }
+      callback(err || rErr || new Error(`DNS resolution failed for ${hostname}`));
+    });
+  });
+}
+
+async function hostUsesCloudflareProxy(host) {
+  if (!host || net.isIP(host) !== 0) return false;
+  try {
+    const addrs = await Promise.race([
+      dns.promises.lookup(host, { all: true, family: 4 }).catch(() => []),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("DNS timeout")), 3000))
+    ]);
+    if (Array.isArray(addrs) && addrs.some(a => isCloudflareIp(a.address))) return true;
+    const v4 = await Promise.race([
+      dns.promises.resolve4(host).catch(() => []),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("DNS timeout")), 2500))
+    ]);
+    if (Array.isArray(v4) && v4.some(ip => isCloudflareIp(ip))) return true;
+    const allAddrs = await Promise.race([
+      dns.promises.lookup(host, { all: true }).catch(() => []),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("DNS timeout")), 2500))
+    ]);
+    return Array.isArray(allAddrs) && allAddrs.some(a => isCloudflareIp(a.address));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeNodeConnectionInput(rawHost, rawPort, defaultPort = 8006) {
+  let hostStr = String(rawHost || "").trim();
+  let portNum = Number(rawPort);
+  const rawPortProvided = rawPort !== undefined && rawPort !== null && String(rawPort).trim() !== "";
+  let urlHadPort = false;
+
+  if (/^https?:\/\//i.test(hostStr)) {
+    try {
+      const parsed = new URL(hostStr);
+      hostStr = parsed.hostname.replace(/^\[|\]$/g, "");
+      if (parsed.port) {
+        portNum = Number(parsed.port);
+        urlHadPort = true;
+      } else if (parsed.protocol === "https:" && (!rawPortProvided || Number(rawPort) === 8006)) {
+        portNum = 443;
+      } else if (parsed.protocol === "http:" && (!rawPortProvided || Number(rawPort) === 8006)) {
+        portNum = 80;
+      }
+    } catch {}
+  } else {
+    hostStr = hostStr.replace(/\/.*$/, "").trim();
+    const ipv6BracketMatch = hostStr.match(/^\[([^\]]+)\](?::(\d+))?$/);
+    if (ipv6BracketMatch) {
+      hostStr = ipv6BracketMatch[1];
+      if (ipv6BracketMatch[2]) {
+        portNum = Number(ipv6BracketMatch[2]);
+        urlHadPort = true;
+      }
+    } else if (hostStr.includes(":") && !net.isIPv6(hostStr)) {
+      const idx = hostStr.lastIndexOf(":");
+      const hPart = hostStr.slice(0, idx);
+      const pPart = hostStr.slice(idx + 1);
+      if (/^\d+$/.test(pPart)) {
+        hostStr = hPart;
+        portNum = Number(pPart);
+        urlHadPort = true;
+      }
+    }
+  }
+
+  hostStr = hostStr.replace(/\.+$/, "").trim();
+  if (!portNum || !Number.isInteger(portNum)) portNum = Number(defaultPort) || 8006;
+
+  const isIp = net.isIP(hostStr) !== 0;
+  const isDomain = /^[a-zA-Z0-9.-]+$/.test(hostStr) && !hostStr.startsWith(".") && !hostStr.startsWith("-");
+  if (!hostStr || hostStr.length > 253 || (!isIp && !isDomain) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    const err = new Error("Invalid host or port.");
+    err.status = 400;
+    throw err;
+  }
+
+  return { host: hostStr, port: portNum, urlHadPort };
+}
+
+function buildNodeBaseUrl(node, overridePort = null, useWs = false) {
+  const port = Number(overridePort || node.port || 8006);
+  const rawHost = String(node.host || "").trim();
+  const hostPart = rawHost.includes(":") && !rawHost.startsWith("[") ? `[${rawHost}]` : rawHost;
+  const proto = useWs ? "wss" : "https";
+  const portSuffix = port === 443 ? "" : `:${port}`;
+  return `${proto}://${hostPart}${portSuffix}/api2/json`;
+}
+
+function nodeClient(node, opts = {}) {
   const tokenSecret = decrypt(node.token_secret_enc);
-  const baseURL = `https://${node.host}:${node.port}/api2/json`;
+  const baseURL = buildNodeBaseUrl(node, opts.port, false);
+  const isIp = net.isIP(String(node.host || "")) !== 0;
+  const agentOpts = {
+    rejectUnauthorized: !!node.tls_verify,
+    autoSelectFamily: true,
+    autoSelectFamilyAttemptTimeout: 800
+  };
+  if (!isIp && node.host) agentOpts.servername = node.host;
+  if (opts.family) {
+    agentOpts.family = opts.family;
+    if (opts.family === 4) agentOpts.lookup = lookupIpv4Fallback;
+  }
+
   return axios.create({
     baseURL,
-    timeout: 15000,
-    headers: { Authorization: `PVEAPIToken=${node.token_id}=${tokenSecret}`, Accept: "application/json" },
-    httpsAgent: new https.Agent({ rejectUnauthorized: !!node.tls_verify })
+    timeout: opts.timeout || 20000,
+    headers: {
+      Authorization: `PVEAPIToken=${node.token_id}=${tokenSecret}`,
+      Accept: "application/json",
+      "User-Agent": "ALPM-Proxmox-Panel/2.0"
+    },
+    httpsAgent: new https.Agent(agentOpts)
   });
+}
+
+function isTimeoutError(err) {
+  const msg = String(err?.message || "").toLowerCase();
+  return err?.code === "ECONNABORTED" || err?.code === "ETIMEDOUT" || err?.code === "UND_ERR_CONNECT_TIMEOUT" || msg.includes("timeout");
+}
+
+function isNetworkTransportError(err) {
+  return ["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "ECONNRESET", "EAI_AGAIN", "EPIPE"].includes(err?.code);
+}
+
+function detectCloudflareHttpError(err, node, port) {
+  const res = err?.response;
+  if (!res) return null;
+  const serverHdr = String(res.headers?.server || "").toLowerCase();
+  const hasCfRay = Boolean(res.headers?.["cf-ray"]);
+  const bodyStr = typeof res.data === "string" ? res.data : "";
+  const isCloudflare = serverHdr.includes("cloudflare") || hasCfRay || /cloudflare|cf-error-details|just a moment/i.test(bodyStr);
+  if (!isCloudflare) return null;
+
+  const status = Number(res.status);
+  const hostLabel = node?.host || "node";
+  if (status === 403 && (String(res.headers?.["cf-mitigated"] || "").toLowerCase() === "challenge" || /<html/i.test(bodyStr))) {
+    return {
+      status: 502,
+      message: `Cloudflare WAF / Bot Fight Mode blocked API access to ${hostLabel} (port ${port}). In Cloudflare Security -> WAF / Custom Rules, add a Skip rule for path "/api2/*" or allowlist this panel server IP.`
+    };
+  }
+  if (status === 525 || status === 526) {
+    return {
+      status: 502,
+      message: `Cloudflare SSL handshake failed with Proxmox origin (${hostLabel}, HTTP ${status}). Set Cloudflare SSL/TLS encryption mode to "Full" (instead of "Full (Strict)") if Proxmox uses its self-signed certificate.`
+    };
+  }
+  if (status === 521 || status === 522 || status === 523 || status === 520 || status === 524 || status === 530) {
+    return {
+      status: 504,
+      isOriginDown: true,
+      message: `Cloudflare proxy reached (${hostLabel}:${port}), but Proxmox origin or Cloudflare Tunnel is offline/unreachable (Cloudflare HTTP ${status}). Verify cloudflared/reverse proxy and Proxmox pveproxy are running.`
+    };
+  }
+  return null;
+}
+
+async function execPveRequest(node, method, endpoint, data, opts = {}) {
+  try {
+    return await nodeClient(node, opts).request({ method, url: endpoint, data });
+  } catch (err) {
+    // Retry once cleanly over IPv4 if dual-stack / IPv6 resolution stalled or failed on domain hostnames
+    const isHostname = net.isIP(String(node?.host || "")) === 0;
+    if (!opts.family && isHostname && !err.response && (isTimeoutError(err) || isNetworkTransportError(err))) {
+      return await nodeClient(node, { ...opts, family: 4 }).request({ method, url: endpoint, data });
+    }
+    throw err;
+  }
+}
+
+async function tryProbeCloudflarePorts(node) {
+  // Prioritize 443 first (standard Cloudflare Tunnel / Reverse Proxy HTTPS port)
+  const testPort = async (port) => {
+    const resp = await execPveRequest(node, "GET", "/version", undefined, { port, timeout: 7000 });
+    return { port, resp };
+  };
+
+  try {
+    const first = await testPort(443);
+    return { port: 443, resp: first.resp };
+  } catch (err443) {
+    // If port 443 actually reached Cloudflare or Proxmox API (401/403/52x), surface that directly instead of hanging
+    if (err443?.response) {
+      const cfInfo = detectCloudflareHttpError(err443, node, 443);
+      if (cfInfo || err443.response.status === 401 || err443.response.status === 403) {
+        err443._cfReachedPort = 443;
+        throw err443;
+      }
+    }
+  }
+
+  // Probe remaining Cloudflare-supported HTTPS ports concurrently
+  const altPorts = CLOUDFLARE_HTTPS_PORTS.filter(p => p !== 443);
+  try {
+    return await Promise.any(altPorts.map(p => testPort(p)));
+  } catch (aggErr) {
+    const firstRespErr = Array.isArray(aggErr?.errors) ? aggErr.errors.find(e => e?.response) : null;
+    if (firstRespErr) throw firstRespErr;
+    return null;
+  }
 }
 
 // In-memory real-time node health tracker
@@ -1404,11 +1658,11 @@ function markNodeOffline(node, reason, message) {
     broadcastAt: prev?.broadcastAt || 0
   });
 
-  // Broadcast via WebSocket ONLY when transitioning to offline state (not repeatedly on every poll)
+  // Broadcast via WebSocket ONLY to admins when transitioning to offline state
   if (!prev || prev.status !== "offline") {
     nodeHealthState.get(node.id).broadcastAt = now;
     if (typeof io !== "undefined" && io) {
-      io.emit("node_health_alert", {
+      io.to("admins").emit("node_health_alert", {
         node_id: node.id,
         node_name: node.name,
         node_host: node.host,
@@ -1436,7 +1690,7 @@ function markNodeOnline(node) {
       updatedAt: Date.now()
     });
     if (typeof io !== "undefined" && io) {
-      io.emit("node_health_alert", {
+      io.to("admins").emit("node_health_alert", {
         node_id: node.id,
         node_name: node.name,
         node_host: node.host,
@@ -1448,26 +1702,87 @@ function markNodeOnline(node) {
   }
 }
 
-async function pve(node, method, endpoint, data) {
+async function pve(node, method, endpoint, data, opts = {}) {
+  const configuredPort = Number(opts.port || node.port || 8006);
+  const isHostname = net.isIP(String(node?.host || "")) === 0;
+  let activePort = configuredPort;
+
   try {
-    const response = await nodeClient(node).request({ method, url: endpoint, data });
+    // Fast-path: if port is 8006 on a hostname resolved to Cloudflare Edge, port 8006 is always blocked by Cloudflare proxy.
+    // Auto-switch straight to working Cloudflare HTTPS proxy port (e.g. 443) without waiting 15-20s to time out!
+    if (configuredPort === 8006 && isHostname && !opts._skipCfPrecheck) {
+      const cfDns = await hostUsesCloudflareProxy(node.host);
+      if (cfDns) {
+        const probe = await tryProbeCloudflarePorts(node);
+        if (probe && probe.port) {
+          activePort = probe.port;
+          node.port = probe.port;
+          if (node.id && Number(node.id) > 0) {
+            try { db.prepare("UPDATE nodes SET port=? WHERE id=?").run(probe.port, node.id); } catch {}
+          }
+        }
+      }
+    }
+
+    const response = await execPveRequest(node, method, endpoint, data, { ...opts, port: activePort });
     markNodeOnline(node);
     return response.data && response.data.data !== undefined ? response.data.data : response.data;
   } catch (err) {
-    const detail = err.response?.data?.errors || err.response?.data?.message || err.message;
-    const detailStr = typeof detail === "string" ? detail : JSON.stringify(detail);
+    // Reactive fallback if port 8006 timed out/reset on a domain (even behind custom/non-listed CF IP)
+    if (activePort === 8006 && isHostname && !err.response && (isTimeoutError(err) || isNetworkTransportError(err)) && !opts._skipCfFallback) {
+      try {
+        const probe = await tryProbeCloudflarePorts(node);
+        if (probe && probe.port) {
+          node.port = probe.port;
+          if (node.id && Number(node.id) > 0) {
+            try { db.prepare("UPDATE nodes SET port=? WHERE id=?").run(probe.port, node.id); } catch {}
+          }
+          const retryResp = await execPveRequest(node, method, endpoint, data, { ...opts, port: probe.port });
+          markNodeOnline(node);
+          return retryResp.data && retryResp.data.data !== undefined ? retryResp.data.data : retryResp.data;
+        }
+      } catch (probeErr) {
+        if (probeErr?.response) err = probeErr;
+      }
+    }
 
-    const isTimeout = err.code === "ECONNABORTED" || err.code === "ETIMEDOUT" || detailStr.toLowerCase().includes("timeout");
-    const isConnRefused = err.code === "ECONNREFUSED" || err.code === "EHOSTUNREACH" || err.code === "ENETUNREACH" || err.code === "ENOTFOUND" || err.code === "ECONNRESET";
     const nodeName = node?.name || node?.host || "Proxmox Node";
+    const usedPort = err._cfReachedPort || activePort;
+    const cfErr = detectCloudflareHttpError(err, node, usedPort);
+    if (cfErr) {
+      if (cfErr.isOriginDown && !opts.skipHealthAlert) {
+        markNodeOffline(node, "offline", cfErr.message);
+      }
+      const e = new Error(cfErr.message);
+      e.status = cfErr.status;
+      e.isNodeDown = Boolean(cfErr.isOriginDown);
+      e.nodeName = nodeName;
+      e.nodeHost = node.host;
+      e.nodeId = node.id;
+      e.reason = "cloudflare_error";
+      throw e;
+    }
+
+    const detail = err.response?.data?.errors || err.response?.data?.message || err.message;
+    const detailStr = typeof detail === "string"
+      ? (/<html/i.test(detail) ? `HTTP ${err.response?.status || 502} HTML response from ${node.host}:${usedPort}` : detail)
+      : JSON.stringify(detail);
+
+    const isTimeout = isTimeoutError(err);
+    const isConnRefused = isNetworkTransportError(err);
 
     if (isTimeout || isConnRefused || err.response?.status === 504) {
       const reason = isTimeout ? "timeout" : "offline";
+      const portHint = (usedPort === 8006 && isHostname)
+        ? " Note: If this hostname uses Cloudflare Proxy (Orange Cloud), Cloudflare blocks port 8006 — use HTTPS port 443 (or 8443/2096) with a Cloudflare Tunnel or Reverse Proxy."
+        : "";
       const niceMsg = isTimeout
-        ? `Proxmox Node "${nodeName}" timed out (${node.host || 'node'} not responding within 15s).`
-        : `Proxmox Node "${nodeName}" is offline or unreachable (${node.host || 'host'}).`;
+        ? `Proxmox Node "${nodeName}" timed out (${node.host || 'node'}:${usedPort} not responding within 20s).${portHint}`
+        : `Proxmox Node "${nodeName}" is offline or unreachable (${node.host || 'host'}:${usedPort}).${portHint}`;
 
-      markNodeOffline(node, reason, niceMsg);
+      if (!opts.skipHealthAlert) {
+        markNodeOffline(node, reason, niceMsg);
+      }
 
       const e = new Error(niceMsg);
       e.status = 504;
@@ -1480,7 +1795,7 @@ async function pve(node, method, endpoint, data) {
       throw e;
     }
 
-    const e = new Error(`Proxmox API error: ${detailStr}`);
+    const e = new Error(`Proxmox API error (${node.host}:${usedPort}): ${detailStr}`);
     e.status = err.response?.status === 401 ? 502 : (err.response?.status || 502);
     throw e;
   }
@@ -2859,6 +3174,7 @@ app.post("/api/servers/:id/termproxy", requireAuth, async (req, res, next) => {
       pveNode,
       pveData,
       userId: req.user.id,
+      userRole: req.user.role,
       createdAt: Date.now()
     });
 
@@ -3600,7 +3916,7 @@ app.get("/api/servers/:id/reinstall/options", requireAuth, async (req, res, next
     try {
       const perms = await pve(node, "GET", "/access/permissions");
       const storagePerms = perms?.["/storage"] || perms?.["/"] || {};
-      if (!storagePerms["Datastore.AllocateSpace"] && !storagePerms["Administrator"]) {
+      if (req.user.role === "admin" && !storagePerms["Datastore.AllocateSpace"] && !storagePerms["Administrator"]) {
         datastorePermissionRequired = true;
       }
       canDownloadTemplate = Boolean(storagePerms["Datastore.AllocateTemplate"] || storagePerms["Administrator"]);
@@ -3844,8 +4160,13 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
         if (msg.includes("does not exist") || msg.includes("no such")) {
           // Already deleted, proceed cleanly
         } else if (msg.includes("allocatespace")) {
-          return res.status(403).json({
-            error: "Proxmox permission required: Datastore.AllocateSpace. Please add role 'PVEDatastoreUser' or 'Administrator' to API token in Proxmox VE."
+          if (req.user.role === "admin") {
+            return res.status(403).json({
+              error: "Proxmox permission required: Datastore.AllocateSpace. Please add role 'PVEDatastoreUser' or 'Administrator' to API token in Proxmox VE."
+            });
+          }
+          return res.status(503).json({
+            error: "Operating system reinstallation is temporarily unavailable. Please contact support."
           });
         } else {
           throw new Error(`Failed to remove previous ${s.type.toUpperCase()}: ${err.message}`);
@@ -3891,8 +4212,13 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
         await waitForPveTask(node, pveNode, cloneTask, 120);
       } catch (err) {
         if (String(err.message).includes("AllocateSpace")) {
-          return res.status(403).json({
-            error: "Proxmox permission required: Datastore.AllocateSpace."
+          if (req.user.role === "admin") {
+            return res.status(403).json({
+              error: "Proxmox permission required: Datastore.AllocateSpace."
+            });
+          }
+          return res.status(503).json({
+            error: "Operating system reinstallation is temporarily unavailable. Please contact support."
           });
         }
         throw new Error(`Failed to clone template: ${err.message}`);
@@ -4008,8 +4334,13 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
           const retryTask = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc`, createParams);
           await waitForPveTask(node, pveNode, retryTask, 120);
         } else if (String(err.message).includes("AllocateSpace")) {
-          return res.status(403).json({
-            error: "Proxmox permission required: Datastore.AllocateSpace."
+          if (req.user.role === "admin") {
+            return res.status(403).json({
+              error: "Proxmox permission required: Datastore.AllocateSpace."
+            });
+          }
+          return res.status(503).json({
+            error: "Operating system reinstallation is temporarily unavailable. Please contact support."
           });
         } else {
           throw new Error(`Failed to create fresh container: ${err.message}`);
@@ -4064,8 +4395,13 @@ app.get("/api/servers/:id/edit/options", requireAuth, async (req, res, next) => 
     }
 
     if (!config) {
-      return res.status(502).json({
-        error: `Could not fetch live configuration from Proxmox VE (Node: ${pveNode}): ${configError || 'Hypervisor unavailable'}. Please verify node connectivity.`
+      if (req.user.role === "admin") {
+        return res.status(502).json({
+          error: `Could not fetch live configuration from Proxmox VE (Node: ${pveNode}): ${configError || 'Hypervisor unavailable'}. Please verify node connectivity.`
+        });
+      }
+      return res.status(503).json({
+        error: "This virtual server is temporarily unreachable. Please try again in a few moments or contact support."
       });
     }
 
@@ -4219,8 +4555,14 @@ app.get("/api/servers/:id/edit/options", requireAuth, async (req, res, next) => 
       "EPYC-Genoa"
     ];
 
+    const safeServerPayload = { ...row, pve_node: pveNode };
+    if (req.user.role !== "admin") {
+      delete safeServerPayload.host;
+      delete safeServerPayload.port;
+    }
+
     res.json({
-      server: { ...row, pve_node: pveNode },
+      server: safeServerPayload,
       config,
       status,
       bridges,
@@ -4862,7 +5204,7 @@ app.delete("/api/admin/users/:id", requireAuth, requireAdmin, (req, res, next) =
   } catch (e) { next(e); }
 });
 
-app.get("/api/nodes/health", requireAuth, (req, res) => {
+app.get("/api/nodes/health", requireAuth, requireAdmin, (req, res) => {
   const nodes = db.prepare("SELECT id, name, host, port, enabled FROM nodes WHERE enabled = 1").all();
   const list = nodes.map(n => {
     const h = nodeHealthState.get(n.id);
@@ -4887,28 +5229,62 @@ app.get("/api/admin/nodes", requireAuth, requireAdmin, (req, res) => {
 app.post("/api/admin/nodes", requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const name = validateString(req.body.name, "Node name", 60);
-    const host = validateString(req.body.host, "Node host", 253);
+    const rawHost = validateString(req.body.host, "Node host", 320);
     const tokenId = validateString(req.body.tokenId, "API token ID", 180);
     const tokenSecret = validateString(req.body.tokenSecret, "API token secret", 300);
-    const port = Number(req.body.port || 8006);
-    if (!/^[a-zA-Z0-9.-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
-      return res.status(400).json({ error: "Invalid host or port." });
+
+    const dup = db.prepare("SELECT id FROM nodes WHERE name = ? COLLATE NOCASE").get(name);
+    if (dup) {
+      return res.status(409).json({ error: `A Proxmox node named "${name}" already exists.` });
     }
+
+    const normalized = normalizeNodeConnectionInput(rawHost, req.body.port, 8006);
+    const requestedPort = normalized.port;
+    const tlsVerify = (req.body.tlsVerify === false || req.body.tlsVerify === "false" || req.body.tlsVerify === 0 || req.body.tlsVerify === "0") ? 0 : 1;
+    const tokenSecretEnc = encrypt(tokenSecret);
+
+    const candidateNode = {
+      id: 0,
+      name,
+      host: normalized.host,
+      port: normalized.port,
+      token_id: tokenId,
+      token_secret_enc: tokenSecretEnc,
+      tls_verify: tlsVerify,
+      enabled: 1
+    };
+
+    // Verify connectivity and auto-resolve Cloudflare proxy HTTPS port BEFORE inserting into SQLite
+    await pve(candidateNode, "GET", "/version", undefined, { skipHealthAlert: true });
+
+    const finalPort = Number(candidateNode.port || requestedPort);
+    const portSwitched = finalPort !== requestedPort;
+
     const result = db.prepare("INSERT INTO nodes(name,host,port,token_id,token_secret_enc,tls_verify) VALUES(?,?,?,?,?,?)")
-      .run(name,host,port,tokenId,encrypt(tokenSecret),req.body.tlsVerify === false ? 0 : 1);
-    const node = db.prepare("SELECT * FROM nodes WHERE id=?").get(result.lastInsertRowid);
-    await pve(node, "GET", "/version");
+      .run(name, normalized.host, finalPort, tokenId, tokenSecretEnc, tlsVerify);
+    const savedNode = db.prepare("SELECT * FROM nodes WHERE id=?").get(result.lastInsertRowid);
+    markNodeOnline(savedNode);
 
     let warning = null;
     try {
-      const perms = await pve(node, "GET", "/access/permissions");
+      const perms = await pve(savedNode, "GET", "/access/permissions");
       if (!perms || Object.keys(perms).length === 0) {
         warning = "API token has no permissions assigned in Proxmox VE. Please assign an ACL permission (e.g. 'PVEVMAdmin' or 'Administrator' on '/') in Proxmox VE under Datacenter -> Permissions.";
       }
     } catch {}
 
-    audit(req.user.id, "node_create", name, req);
-    res.status(201).json({ ok: true, id: result.lastInsertRowid, message: warning ? `Node connected. Warning: ${warning}` : "Node connected and saved.", warning });
+    audit(req.user.id, "node_create", `${name} (${normalized.host}:${finalPort})`, req);
+    const baseMsg = portSwitched
+      ? `Node connected via Cloudflare Proxy (auto-configured port ${finalPort}) and saved.`
+      : "Node connected and saved.";
+    res.status(201).json({
+      ok: true,
+      id: result.lastInsertRowid,
+      host: normalized.host,
+      port: finalPort,
+      message: warning ? `${baseMsg} Warning: ${warning}` : baseMsg,
+      warning
+    });
   } catch (e) {
     if (String(e.message).includes("UNIQUE")) e.status = 409;
     next(e);
@@ -4918,7 +5294,9 @@ app.post("/api/admin/nodes/:id/test", requireAuth, requireAdmin, async (req, res
   try {
     const node = db.prepare("SELECT * FROM nodes WHERE id=?").get(Number(req.params.id));
     if (!node) return res.status(404).json({ error: "Node not found." });
+    const prevPort = Number(node.port);
     const version = await pve(node, "GET", "/version");
+    const portChanged = Number(node.port) !== prevPort;
 
     let warning = null;
     try {
@@ -4934,7 +5312,7 @@ app.post("/api/admin/nodes/:id/test", requireAuth, requireAdmin, async (req, res
       if (Array.isArray(nodesList)) pveNodes = nodesList.map(n => n.node).filter(Boolean);
     } catch {}
 
-    res.json({ ok: true, version, warning, pveNodes });
+    res.json({ ok: true, version, warning, pveNodes, port: Number(node.port), autoDetectedPort: portChanged ? Number(node.port) : null });
   } catch (e) { next(e); }
 });
 async function updateNodeHandler(req, res, next) {
@@ -4954,28 +5332,26 @@ async function updateNodeHandler(req, res, next) {
 
     // Full node update:
     const name = validateString(req.body.name || node.name, "Node name", 60);
-    const host = validateString(req.body.host || node.host, "Node host", 253);
-    const port = Number(req.body.port || node.port || 8006);
+    const rawHost = validateString(req.body.host || node.host, "Node host", 320);
+    const normalized = normalizeNodeConnectionInput(rawHost, req.body.port || node.port || 8006, 8006);
+    const requestedPort = normalized.port;
     const tokenId = validateString(req.body.tokenId || node.token_id, "API token ID", 180);
-    const tlsVerify = typeof req.body.tlsVerify !== "undefined" ? (req.body.tlsVerify === true || req.body.tlsVerify === 1 ? 1 : 0) : node.tls_verify;
-    const enabled = typeof req.body.enabled !== "undefined" ? (req.body.enabled === true || req.body.enabled === 1 ? 1 : 0) : node.enabled;
-
-    if (!/^[a-zA-Z0-9.-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
-      return res.status(400).json({ error: "Invalid host or port." });
-    }
+    const tlsVerify = typeof req.body.tlsVerify !== "undefined" ? (req.body.tlsVerify === true || req.body.tlsVerify === "true" || req.body.tlsVerify === 1 ? 1 : 0) : node.tls_verify;
+    const enabled = typeof req.body.enabled !== "undefined" ? (req.body.enabled === true || req.body.enabled === "true" || req.body.enabled === 1 ? 1 : 0) : node.enabled;
 
     let tokenSecretEnc = node.token_secret_enc;
     if (req.body.tokenSecret && typeof req.body.tokenSecret === "string" && req.body.tokenSecret.trim()) {
       tokenSecretEnc = encrypt(req.body.tokenSecret.trim());
     }
 
-    // Verify Proxmox connection with updated credentials
-    const updatedNode = { ...node, name, host, port, token_id: tokenId, token_secret_enc: tokenSecretEnc, tls_verify: tlsVerify };
-    await pve(updatedNode, "GET", "/version");
+    // Verify Proxmox connection with updated credentials (supports Cloudflare proxy auto-port resolution)
+    const updatedNode = { ...node, name, host: normalized.host, port: requestedPort, token_id: tokenId, token_secret_enc: tokenSecretEnc, tls_verify: tlsVerify };
+    await pve(updatedNode, "GET", "/version", undefined, { skipHealthAlert: true });
+    const finalPort = Number(updatedNode.port || requestedPort);
 
     let warning = null;
     try {
-      const perms = await pve(updatedNode, "GET", "/access/permissions");
+      const perms = await pve(updatedNode, "GET", "/access/permissions", undefined, { skipHealthAlert: true });
       if (!perms || Object.keys(perms).length === 0) {
         warning = "API token has no permissions assigned in Proxmox VE. Please assign an ACL permission (e.g. 'PVEVMAdmin' or 'Administrator' on '/') in Proxmox VE under Datacenter -> Permissions.";
       }
@@ -4985,10 +5361,15 @@ async function updateNodeHandler(req, res, next) {
       UPDATE nodes 
       SET name=?, host=?, port=?, token_id=?, token_secret_enc=?, tls_verify=?, enabled=?
       WHERE id=?
-    `).run(name, host, port, tokenId, tokenSecretEnc, tlsVerify, enabled, id);
+    `).run(name, normalized.host, finalPort, tokenId, tokenSecretEnc, tlsVerify, enabled, id);
 
-    audit(req.user.id, "node_update", `Node ${id} (${name})`, req);
-    res.json({ ok: true, message: warning ? `Node updated. Warning: ${warning}` : "Node updated and verified successfully.", warning });
+    markNodeOnline({ ...updatedNode, id, port: finalPort });
+
+    audit(req.user.id, "node_update", `Node ${id} (${name}) -> ${normalized.host}:${finalPort}`, req);
+    const baseMsg = finalPort !== requestedPort
+      ? `Node updated and connected via Cloudflare Proxy (port ${finalPort}).`
+      : "Node updated and verified successfully.";
+    res.json({ ok: true, host: normalized.host, port: finalPort, message: warning ? `${baseMsg} Warning: ${warning}` : baseMsg, warning });
   } catch (e) {
     if (String(e.message).includes("UNIQUE")) e.status = 409;
     next(e);
@@ -6730,22 +7111,152 @@ app.post("/api/admin/templates/:id/ips/:ipId/release", requireAuth, requireAdmin
   res.json({ ok: true, message: `IP ${ipRow.ip_address} has been marked as Available!` });
 });
 
+function parseDeploySizeValue(rawVal, unitType) {
+  if (rawVal === undefined || rawVal === null) return null;
+  const str = String(rawVal).trim();
+  if (!str) return null;
+
+  const lower = str.toLowerCase();
+  if (unitType === "memory") {
+    const match = lower.match(/^(\d+(?:\.\d+)?)\s*(gb|g|mb|m)?$/);
+    if (!match) return NaN;
+    const num = Number(match[1]);
+    const suffix = match[2] || "m";
+    return Math.round(suffix.startsWith("g") ? num * 1024 : num);
+  }
+  if (unitType === "disk") {
+    const match = lower.match(/^(\d+(?:\.\d+)?)\s*(tb|t|gb|g)?$/);
+    if (!match) return NaN;
+    const num = Number(match[1]);
+    const suffix = match[2] || "g";
+    return Math.round(suffix.startsWith("t") ? num * 1024 : num);
+  }
+  return Number(str);
+}
+
+function resolveTemplateDeploySpecs(body = {}, template) {
+  const err400 = (msg) => {
+    const err = new Error(msg);
+    err.status = 400;
+    return err;
+  };
+
+  // CPU Cores (supports cores, cpu_cores, cpuCores, vcpus, or numeric cpu)
+  const rawCpuField = body.cpu !== undefined && body.cpu !== null ? String(body.cpu).trim() : "";
+  const numericCpuOverride = rawCpuField && /^\d+$/.test(rawCpuField) ? rawCpuField : undefined;
+  const rawCores = body.cores ?? body.cpu_cores ?? body.cpuCores ?? body.vcpus ?? numericCpuOverride;
+  let cores = template.cores;
+  if (rawCores !== undefined && rawCores !== null && String(rawCores).trim() !== "") {
+    const parsedCores = Number(rawCores);
+    if (!Number.isFinite(parsedCores) || parsedCores < 1 || parsedCores > 128) {
+      throw err400("Invalid CPU cores value. Must be between 1 and 128.");
+    }
+    cores = Math.round(parsedCores);
+  }
+
+  // CPU Sockets (optional)
+  const rawSockets = body.sockets ?? body.cpu_sockets ?? body.cpuSockets;
+  let sockets = template.sockets || 1;
+  if (rawSockets !== undefined && rawSockets !== null && String(rawSockets).trim() !== "") {
+    const parsedSockets = Number(rawSockets);
+    if (!Number.isFinite(parsedSockets) || parsedSockets < 1 || parsedSockets > 8) {
+      throw err400("Invalid CPU sockets value. Must be between 1 and 8.");
+    }
+    sockets = Math.round(parsedSockets);
+  }
+
+  // CPU Model (supports cpu_model, cpuModel, or non-numeric cpu string)
+  const nonNumericCpu = rawCpuField && !/^\d+$/.test(rawCpuField) ? rawCpuField : undefined;
+  const cpuRaw = body.cpu_model ?? body.cpuModel ?? nonNumericCpu;
+  const cpu = (cpuRaw !== undefined && cpuRaw !== null && String(cpuRaw).trim() !== "")
+    ? validateString(String(cpuRaw).trim(), "CPU Model", 50)
+    : template.cpu;
+
+  // RAM / Memory in MB (supports memory, ram, ram_gb, memory_gb, etc.)
+  const rawRamGb = body.ram_gb ?? body.memory_gb ?? body.ramGb ?? body.memoryGb;
+  const rawRamMb = body.memory ?? body.ram ?? body.memory_mb ?? body.ram_mb ?? body.memoryMb ?? body.ramMb ?? body.mem;
+  let memory = template.memory;
+  if (rawRamGb !== undefined && rawRamGb !== null && String(rawRamGb).trim() !== "") {
+    const parsedGb = Number(rawRamGb);
+    if (!Number.isFinite(parsedGb) || parsedGb * 1024 < 128 || parsedGb * 1024 > 1048576) {
+      throw err400("Invalid RAM (GB) value. Must correspond to 128 MB - 1048576 MB.");
+    }
+    memory = Math.round(parsedGb * 1024);
+  } else {
+    const parsedMem = parseDeploySizeValue(rawRamMb, "memory");
+    if (parsedMem !== null) {
+      if (!Number.isFinite(parsedMem) || parsedMem < 128 || parsedMem > 1048576) {
+        throw err400("Invalid RAM / memory value. Must be between 128 MB and 1048576 MB.");
+      }
+      memory = parsedMem;
+    }
+  }
+
+  // Swap in MB (LXC, optional)
+  const rawSwap = body.swap ?? body.swap_mb ?? body.swapMb;
+  let swap = template.swap != null ? template.swap : 512;
+  if (rawSwap !== undefined && rawSwap !== null && String(rawSwap).trim() !== "") {
+    const parsedSwap = parseDeploySizeValue(rawSwap, "memory");
+    if (!Number.isFinite(parsedSwap) || parsedSwap < 0 || parsedSwap > 65536) {
+      throw err400("Invalid swap value. Must be between 0 MB and 65536 MB.");
+    }
+    swap = parsedSwap;
+  }
+
+  // Ballooning in MB (QEMU, must not exceed deployed memory)
+  const rawBalloon = body.balloon;
+  let balloon = template.balloon || 0;
+  if (rawBalloon !== undefined && rawBalloon !== null && String(rawBalloon).trim() !== "") {
+    const parsedBalloon = parseDeploySizeValue(rawBalloon, "memory");
+    if (!Number.isFinite(parsedBalloon) || parsedBalloon < 0 || parsedBalloon > 1048576) {
+      throw err400("Invalid balloon memory value.");
+    }
+    balloon = parsedBalloon;
+  }
+  if (balloon > memory) balloon = memory;
+
+  // Disk Size in GB (supports disk_size, diskSize, disk, disk_gb, diskGb, storage_size)
+  const rawDisk = body.disk_size ?? body.diskSize ?? body.disk ?? body.disk_gb ?? body.diskGb ?? body.storage_size;
+  let diskSize = template.disk_size;
+  const parsedDisk = parseDeploySizeValue(rawDisk, "disk");
+  if (parsedDisk !== null) {
+    if (!Number.isFinite(parsedDisk) || parsedDisk < 1 || parsedDisk > 50000) {
+      throw err400("Invalid disk size value. Must be between 1 GB and 50000 GB.");
+    }
+    diskSize = parsedDisk;
+  }
+
+  const storage = (body.storage !== undefined && body.storage !== null && String(body.storage).trim() !== "")
+    ? validateString(String(body.storage).trim(), "Storage", 50)
+    : template.storage;
+  const bridge = (body.bridge !== undefined && body.bridge !== null && String(body.bridge).trim() !== "")
+    ? validateString(String(body.bridge).trim(), "Bridge", 30)
+    : template.bridge;
+
+  return { cores, sockets, cpu, memory, swap, balloon, diskSize, storage, bridge };
+}
+
 app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const templateId = Number(req.params.id);
     const template = db.prepare("SELECT * FROM vm_templates WHERE id = ?").get(templateId);
     if (!template) return res.status(404).json({ error: "VM Template not found." });
 
-    const userId = Number(req.body.userId);
+    const userId = Number(req.body.userId ?? req.body.user_id);
     const user = db.prepare("SELECT id, username FROM users WHERE id = ? AND active = 1").get(userId);
     if (!user) return res.status(404).json({ error: "Selected user not found or inactive." });
 
-    const name = validateString(req.body.name, "Server name / hostname", 80);
-    const password = (req.body.password && typeof req.body.password === "string" && req.body.password.trim().length >= 8)
-      ? req.body.password.trim()
+    const name = validateString(req.body.name || req.body.hostname, "Server name / hostname", 80);
+    const rawPass = req.body.password;
+    const password = (rawPass && typeof rawPass === "string" && rawPass.trim().length >= 8)
+      ? rawPass.trim()
       : ("At!" + crypto.randomBytes(6).toString("base64").replace(/[+/=]/g, "a") + "9");
-    const sshKey = typeof req.body.sshKey === "string" ? req.body.sshKey.trim() : "";
-    const startAfterCreate = req.body.start !== false && req.body.start !== "false";
+    const rawSsh = req.body.sshKey ?? req.body.ssh_key;
+    const sshKey = typeof rawSsh === "string" ? rawSsh.trim() : "";
+    const startAfterCreate = req.body.start !== false && req.body.start !== "false" && req.body.start !== 0;
+
+    // Resolve customized hardware specs (or fall back to template defaults)
+    const specs = resolveTemplateDeploySpecs(req.body, template);
 
     // 1. Atomically pick the first available IP from this template's dedicated pool
     const allocatedIp = db.prepare(`
@@ -6832,6 +7343,8 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
                            (req.body.template_source && String(req.body.template_source).trim()) ||
                            template.template_source;
 
+    let actualDiskGb = specs.diskSize;
+
     // 3. Proxmox Provisioning
     if (template.type === "qemu") {
       const templateVmid = Number(selectedSource);
@@ -6844,12 +7357,12 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
         newid: vmid,
         name,
         full: 1,
-        storage: template.storage
+        storage: specs.storage
       });
       await waitForPveTask(node, pveNode, cloneTask, 180);
 
-      // Cloud-Init & Hardware Config
-      let net0Str = `${template.net_model || 'virtio'},bridge=${template.bridge}`;
+      // Cloud-Init & Hardware Config (with optional deploy-time overrides)
+      let net0Str = `${template.net_model || 'virtio'},bridge=${specs.bridge}`;
       if (template.vlan) net0Str += `,tag=${template.vlan}`;
       if (template.firewall) net0Str += `,firewall=1`;
       if (template.rate_limit) net0Str += `,rate=${template.rate_limit}`;
@@ -6858,17 +7371,17 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
       if (gw) ipconfig0Str += `,gw=${gw}`;
 
       const configUpdate = {
-        cores: template.cores,
-        sockets: template.sockets,
-        cpu: template.cpu,
-        memory: template.memory,
+        cores: specs.cores,
+        sockets: specs.sockets,
+        cpu: specs.cpu,
+        memory: specs.memory,
         net0: net0Str,
         ipconfig0: ipconfig0Str,
-        ciuser: req.body.ciUser || template.ci_user || "root",
+        ciuser: req.body.ciUser || req.body.ci_user || template.ci_user || "root",
         cipassword: password
       };
       if (template.numa) configUpdate.numa = 1;
-      if (template.balloon > 0) configUpdate.balloon = template.balloon;
+      if (specs.balloon > 0) configUpdate.balloon = specs.balloon;
       if (template.onboot) configUpdate.onboot = 1;
       if (template.qemu_agent) configUpdate.agent = 1;
       if (template.machine) configUpdate.machine = template.machine;
@@ -6882,7 +7395,7 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
 
       await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/config`, configUpdate);
 
-      // Resize disk if requested disk size > template disk size
+      // Resize disk if requested disk size > base template disk size
       try {
         const newCfg = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/config`);
         let newDiskKey = "scsi0";
@@ -6902,14 +7415,17 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
             break;
           }
         }
-        if (template.disk_size > templateDiskGb) {
+        if (specs.diskSize > templateDiskGb) {
           const resizeRes = await pve(node, "PUT", `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/resize`, {
             disk: newDiskKey,
-            size: `${template.disk_size}G`
+            size: `${specs.diskSize}G`
           });
           if (typeof resizeRes === "string" && resizeRes.startsWith("UPID")) {
             await waitForPveTask(node, pveNode, resizeRes, 60);
           }
+          actualDiskGb = specs.diskSize;
+        } else if (templateDiskGb > 0) {
+          actualDiskGb = templateDiskGb;
         }
       } catch (resizeErr) {
         console.warn("Template deploy disk resize warning:", resizeErr.message);
@@ -6922,7 +7438,7 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
       }
 
     } else if (template.type === "lxc") {
-      let net0Lxc = `name=${template.netif_name || 'eth0'},bridge=${template.bridge},ip=${fullIp}`;
+      let net0Lxc = `name=${template.netif_name || 'eth0'},bridge=${specs.bridge},ip=${fullIp}`;
       if (gw) net0Lxc += `,gw=${gw}`;
       if (template.vlan) net0Lxc += `,tag=${template.vlan}`;
       if (template.firewall) net0Lxc += `,firewall=1`;
@@ -6945,11 +7461,11 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
         vmid,
         hostname: name,
         ostemplate,
-        cores: template.cores,
-        memory: template.memory,
-        swap: template.swap,
+        cores: specs.cores,
+        memory: specs.memory,
+        swap: specs.swap,
         net0: net0Lxc,
-        rootfs: `${template.storage}:${template.disk_size},acl=1`,
+        rootfs: `${specs.storage}:${specs.diskSize},acl=1`,
         password,
         unprivileged: template.unprivileged ? 1 : 0
       };
@@ -7008,7 +7524,15 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
       WHERE id = ?
     `).run(newServerId, vmid, name, user.id, user.username, allocatedIp.id);
 
-    audit(req.user.id, "server_create_template", `${template.type.toUpperCase()}:${vmid} (${name}) created from template "${template.name}" with dedicated IP ${allocatedIp.ip_address} for user ${user.username}`, req);
+    const specsCustomized = (specs.cores !== template.cores || specs.memory !== template.memory || actualDiskGb !== template.disk_size);
+    const specsSummary = `${specs.cores} vCPU · ${specs.memory} MB RAM · ${actualDiskGb} GB Disk`;
+
+    audit(
+      req.user.id,
+      "server_create_template",
+      `${template.type.toUpperCase()}:${vmid} (${name}) created from template "${template.name}" (${specsSummary}${specsCustomized ? " [Custom Specs]" : ""}) with dedicated IP ${allocatedIp.ip_address} for user ${user.username}`,
+      req
+    );
     io.emit("vps:list_changed");
     setTimeout(pollLiveMetrics, 300);
 
@@ -7021,7 +7545,26 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
       ip: allocatedIp.ip_address,
       cidr: ipCidr,
       gateway: gw,
-      message: `${template.type.toUpperCase()} instance "${name}" (VMID ${vmid}) deployed successfully with dedicated IP ${allocatedIp.ip_address}!`
+      cores: specs.cores,
+      memory: specs.memory,
+      disk_size: actualDiskGb,
+      disk: actualDiskGb,
+      customized: specsCustomized,
+      server: {
+        id: Number(newServerId),
+        vmid,
+        name,
+        type: template.type,
+        ip_address: allocatedIp.ip_address,
+        node: pveNode,
+        cores: specs.cores,
+        memory: specs.memory,
+        disk: actualDiskGb,
+        status: startAfterCreate ? "running" : "stopped",
+        expires_at: deployExpiresAt,
+        duration_days: deployDurDays
+      },
+      message: `${template.type.toUpperCase()} instance "${name}" (VMID ${vmid}) deployed successfully (${specsSummary} · IP ${allocatedIp.ip_address})!`
     });
 
   } catch (e) {
@@ -7278,7 +7821,7 @@ app.get("/api/admin/api-keys/docs", requireAuth, requireAdmin, (req, res) => {
           { method: "POST", path: "/api/admin/templates/:id/ips", desc: "Add IPs to template pool: { ips: '192.168.1.101\\n192.168.1.102', cidr: '24', gateway: '192.168.1.1' }", scopes: ["templates:write", "*"] },
           { method: "DELETE", path: "/api/admin/templates/:id/ips/:ipId", desc: "Remove an IP from the template pool", scopes: ["templates:write", "*"] },
           { method: "POST", path: "/api/admin/templates/:id/ips/:ipId/release", desc: "Force release a used IP back to available status", scopes: ["templates:write", "*"] },
-          { method: "POST", path: "/api/admin/templates/:id/deploy", desc: "Deploy new VPS from template with automatic dedicated IP allocation: { userId, name, password, sshKey, templateSource }", scopes: ["templates:deploy", "templates:write", "*"] }
+          { method: "POST", path: "/api/admin/templates/:id/deploy", desc: "Deploy new VPS from template with auto dedicated IP & optional custom specs: { userId, name, password, sshKey, templateSource, cores, memory, ram, disk_size, disk, duration_days }", scopes: ["templates:deploy", "templates:write", "*"] }
         ]
       },
       {
@@ -8309,16 +8852,38 @@ app.get("*", (req, res) => {
   }
 });
 
+function sanitizeErrorForNonAdmin(err, status) {
+  if (err && err.isNodeDown) {
+    return "This virtual server is temporarily unreachable. Please try again in a few moments or contact support.";
+  }
+  const rawMsg = String(err?.message || "");
+  const infraPattern = /proxmox|datastore\.allocate|sys\.audit|pveauditor|pvedatastore|datacenter\s*->|api token|permission check failed|not allowed on \/|econnrefused|econnreset|etimedout|ehostunreach|enetunreach|enotfound|econnaborted|connection timeout|timed out|unable to resolve node|node not found or disabled|hypervisor|cluster|upid:|vzdump/i;
+  if (status >= 500 || infraPattern.test(rawMsg)) {
+    return status === 403
+      ? "This operation is temporarily unavailable due to server configuration. Please contact support."
+      : "This service is temporarily unavailable. Please try again shortly or contact support.";
+  }
+  return rawMsg || "Request could not be completed.";
+}
+
 app.use((err, req, res, next) => {
   const status = Number(err.status) || 500;
+  const isAdmin = req.user?.role === "admin" || req.session?.user?.role === "admin";
+
   if (err.isNodeDown) {
     console.warn(`[${new Date().toISOString()}] [Proxmox Node Alert]: ${err.message}`);
   } else if (status >= 500) {
     console.error(`[${new Date().toISOString()}]`, err);
   }
 
+  if (!isAdmin) {
+    return res.status(status).json({
+      error: sanitizeErrorForNonAdmin(err, status)
+    });
+  }
+
   const clientMessage = (status >= 500 && process.env.NODE_ENV === "production")
-    ? "An internal server error occurred."
+    ? (err.isNodeDown ? err.message : "An internal server error occurred.")
     : (err.message || "An unexpected error occurred.");
 
   res.status(status).json({
@@ -8662,8 +9227,12 @@ function setupSocketIO() {
       if (refreshedUser) {
         socket.join(`user_${refreshedUser.id}`);
         if (refreshedUser.role === "admin") socket.join("admins");
+        else socket.leave("admins");
         socket.join("authenticated");
         sendImmediateBatchStats(socket);
+      } else {
+        socket.leave("admins");
+        socket.leave("authenticated");
       }
     });
 
@@ -8812,14 +9381,22 @@ function setupConsoleWebSocket() {
 
       const { server: vps, node, pveNode, pveData } = sessionData;
       const tokenSecret = decrypt(node.token_secret_enc);
-      const pveWsUrl = `wss://${node.host}:${node.port}/api2/json/nodes/${encodeURIComponent(pveNode)}/${vps.type}/${vps.vmid}/vncwebsocket?port=${encodeURIComponent(pveData.port)}&vncticket=${encodeURIComponent(pveData.ticket)}`;
-
-      const pveWs = new WebSocket(pveWsUrl, {
+      const pveWsUrl = `${buildNodeBaseUrl(node, null, true)}/nodes/${encodeURIComponent(pveNode)}/${vps.type}/${vps.vmid}/vncwebsocket?port=${encodeURIComponent(pveData.port)}&vncticket=${encodeURIComponent(pveData.ticket)}`;
+      const wsOpts = {
         headers: {
-          Authorization: `PVEAPIToken=${node.token_id}=${tokenSecret}`
+          Authorization: `PVEAPIToken=${node.token_id}=${tokenSecret}`,
+          "User-Agent": "ALPM-Proxmox-Panel/2.0"
         },
-        rejectUnauthorized: Boolean(node.tls_verify)
-      });
+        rejectUnauthorized: Boolean(node.tls_verify),
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 800,
+        handshakeTimeout: 15000
+      };
+      if (node.host && net.isIP(String(node.host)) === 0) {
+        wsOpts.servername = node.host;
+      }
+
+      const pveWs = new WebSocket(pveWsUrl, wsOpts);
 
       let handshaken = false;
       let keepAliveTimer = null;
@@ -8863,7 +9440,10 @@ function setupConsoleWebSocket() {
       pveWs.on("error", (err) => {
         console.error(`[Console Bridge] Proxmox WS error for VM ${vps.vmid}:`, err.message);
         if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(JSON.stringify({ type: "error", message: `Proxmox connection error: ${err.message}` }));
+          const msg = sessionData.userRole === "admin"
+            ? `Proxmox connection error: ${err.message}`
+            : "Terminal connection is temporarily unavailable. Please try again shortly.";
+          clientWs.send(JSON.stringify({ type: "error", message: msg }));
         }
       });
 
@@ -8922,7 +9502,7 @@ function setupConsoleWebSocket() {
     } catch (err) {
       console.error("[Console Bridge] Connection initialization error:", err);
       try {
-        clientWs.send(JSON.stringify({ type: "error", message: err.message }));
+        clientWs.send(JSON.stringify({ type: "error", message: "Console connection failed. Please try again." }));
         clientWs.close(1011, "Internal server error");
       } catch {}
     }
