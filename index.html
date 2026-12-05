@@ -5,12 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
 <meta name="theme-color" content="#09090b">
 <title>ALPM — VPS Control Panel</title>
-<meta name="description" content="Next-Generation Proxmox VE VPS Cloud Management Platform" id="metaDescription">
-<!-- Open Graph / Social SEO -->
+<meta name="description" content="Next-Generation Proxmox VE VPS Cloud & KVM/LXC Control Panel" id="metaDescription">
+<meta name="keywords" content="VPS Control Panel, Proxmox VPS Panel, KVM Management, LXC Container Panel, Cloud VPS Hosting" id="metaKeywords">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="googlebot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="application-name" content="ALPM — VPS Control Panel" id="metaAppName">
+<link rel="canonical" href="/" id="canonicalLink">
+<link rel="alternate" type="text/plain" title="LLMs.txt" href="/llms.txt">
+<link rel="alternate" type="text/plain" title="LLMs Full Context" href="/llms-full.txt">
+<!-- Open Graph / Social & AI Search SEO -->
 <meta property="og:type" content="website">
+<meta property="og:locale" content="en_US">
+<meta property="og:site_name" content="ALPM" id="ogSiteName">
+<meta property="og:url" content="/" id="ogUrl">
 <meta property="og:title" content="ALPM — VPS Control Panel" id="ogTitle">
-<meta property="og:description" content="Next-Generation Proxmox VE VPS Cloud Management Platform" id="ogDescription">
+<meta property="og:description" content="Next-Generation Proxmox VE VPS Cloud & KVM/LXC Control Panel" id="ogDescription">
 <meta property="og:image" content="" id="ogImage">
+<!-- Twitter / X Card SEO -->
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="ALPM — VPS Control Panel" id="twitterTitle">
+<meta name="twitter:description" content="Next-Generation Proxmox VE VPS Cloud & KVM/LXC Control Panel" id="twitterDescription">
+<meta name="twitter:image" content="" id="twitterImage">
+<script type="application/ld+json" id="seoJsonLd">{}</script>
 <link rel="icon" type="image/png" href="https://i.imgur.com/G93UzrB.png" id="siteFaviconLink">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -102,6 +118,7 @@ html, body {
   width: 100%;
   max-width: 100vw;
   -webkit-text-size-adjust: 100%;
+  color-scheme: dark;
 }
 .app {
   min-height: 100vh;
@@ -120,7 +137,7 @@ html, body {
   padding: 24px 16px;
   display: flex;
   flex-direction: column;
-  z-index: 50;
+  z-index: 60;
   transition: transform var(--transition);
 }
 .sidebar-backdrop {
@@ -129,7 +146,7 @@ html, body {
   inset: 0;
   background: rgba(0, 0, 0, 0.8);
   backdrop-filter: blur(8px);
-  z-index: 45;
+  z-index: 55;
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--transition);
@@ -439,9 +456,8 @@ html, body {
 }
 .crumb {
   font: 600 16px var(--font-heading);
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: block;
+  flex: 1;
   min-width: 0;
   max-width: min(560px, 55vw);
   overflow: hidden;
@@ -535,6 +551,11 @@ html, body {
 }
 .two-col { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; }
 .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.panel, .settings-card, .metric-card, .spec-box, .chart-box {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
 .panel {
   padding: 24px;
   margin-bottom: 20px;
@@ -821,13 +842,28 @@ table {
   width: 100%;
   min-width: 600px;
 }
+table.table-compact {
+  min-width: 100%;
+}
+#apiKeysTable {
+  min-width: 0 !important;
+  width: 100%;
+}
+#apiKeysTable th,
+#apiKeysTable td {
+  padding: 10px 8px;
+  white-space: normal;
+}
+#apiKeysTable .table-key-input {
+  width: 82px !important;
+}
 th, td {
   text-align: left;
   padding: 14px 16px;
   border-bottom: 1px solid var(--line);
   font-size: 12.5px;
   overflow-wrap: break-word;
-  word-break: break-word;
+  word-break: normal;
 }
 th {
   color: var(--muted);
@@ -887,25 +923,42 @@ textarea:focus {
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
 }
 
+select {
+  min-height: 44px;
+  cursor: pointer;
+  touch-action: manipulation;
+  text-overflow: ellipsis;
+}
+
 .field input[type="checkbox"],
 .field input[type="radio"],
 input[type="checkbox"],
 input[type="radio"] {
-  width: 18px !important;
-  height: 18px !important;
-  min-width: 18px !important;
-  max-width: 18px !important;
+  color-scheme: dark;
+  width: 20px !important;
+  height: 20px !important;
+  min-width: 20px !important;
+  max-width: 20px !important;
   padding: 0 !important;
   margin: 0 !important;
   border-radius: 4px;
   cursor: pointer;
-  accent-color: var(--accent);
+  accent-color: #22c55e;
   vertical-align: middle;
   flex-shrink: 0 !important;
   box-shadow: none !important;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 input[type="radio"] {
   border-radius: 50% !important;
+}
+label:has(> input[type="checkbox"]),
+label:has(> input[type="radio"]),
+label[for] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
 }
 
 /* API Key Modal UI/UX */
@@ -966,8 +1019,14 @@ input[type="radio"] {
   color: #ffffff;
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   line-height: 1.3;
+}
+.scope-mode-title .badge,
+.granular-toolbar .badge {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .scope-mode-desc {
   font-size: 11.5px;
@@ -2214,21 +2273,26 @@ textarea.xterm-helper-textarea,
     height: 62px;
   }
   .topbar .crumb {
+    display: block;
+    flex: 1;
+    min-width: 0;
     margin-right: auto;
-    margin-left: 10px;
+    margin-left: 8px;
     font-size: 14px;
-    max-width: 140px;
+    max-width: calc(100vw - 175px);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .top-right {
-    gap: 10px;
+    gap: 8px;
+    flex-shrink: 0;
   }
   .mobile-menu {
     display: inline-flex !important;
-    width: 38px;
-    height: 38px;
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
     align-items: center;
     justify-content: center;
     padding: 0;
@@ -2237,11 +2301,37 @@ textarea.xterm-helper-textarea,
     border: 1px solid var(--line);
     color: #fff;
     cursor: pointer;
+    touch-action: manipulation;
   }
   .content {
     padding: 20px 14px 48px;
     max-width: 100%;
     box-sizing: border-box;
+  }
+  .field input[type="checkbox"],
+  .field input[type="radio"],
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 22px !important;
+    height: 22px !important;
+    min-width: 22px !important;
+    max-width: 22px !important;
+  }
+  label:has(> input[type="checkbox"]),
+  label:has(> input[type="radio"]) {
+    min-height: 38px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  table {
+    min-width: 520px;
+  }
+  table:has(td.empty) {
+    min-width: 100% !important;
+  }
+  th, td {
+    padding: 10px 10px;
+    font-size: 12px;
   }
   .page-head {
     flex-direction: column;
@@ -2457,12 +2547,25 @@ textarea.xterm-helper-textarea,
     flex: 1;
     justify-content: center;
   }
+  #toastRoot {
+    left: 12px;
+    right: 12px;
+    bottom: 14px;
+    width: auto;
+    max-width: calc(100vw - 24px);
+    align-items: stretch;
+  }
+  .toast {
+    width: 100%;
+    max-width: 100%;
+    padding: 12px 14px;
+  }
 }
 
 /* 5. Compact Mobile Phones (<= 480px) */
 @media (max-width: 480px) {
   .topbar .crumb {
-    max-width: 100px;
+    max-width: calc(100vw - 148px);
     font-size: 13px;
   }
   .pill#infraPill {
@@ -3123,6 +3226,7 @@ body.has-custom-bg .table-wrap table {
 <div id="modalRoot"></div>
 <div id="confirmRoot"></div>
 <div id="toastRoot"></div>
+<!-- SSR_NOSCRIPT_SEO -->
 <script src="/socket.io/socket.io.js" data-cfasync="false"></script>
 <script src="/xterm/lib/xterm.js?v=5.3.0" data-cfasync="false"></script>
 <script src="/xterm-addon-fit/lib/xterm-addon-fit.js?v=0.8.0" data-cfasync="false"></script>
@@ -3261,6 +3365,10 @@ function ico(name, cls = "", style = "") {
     info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
     video: '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>',
     code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+    login: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/>',
+    alertCircle: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+    history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+    cornerDownLeft: '<polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/>',
     discord: '<path d="M18.8 6.4c-1.4-.6-2.9-1.1-4.4-1.4-.2.4-.4.8-.6 1.2-1.6-.2-3.2-.2-4.8 0-.2-.4-.4-.8-.6-1.2-1.5.3-3 .8-4.4 1.4-2.8 4.2-3.6 8.3-3.2 12.3 1.9 1.4 3.7 2.2 5.5 2.8.4-.6.8-1.3 1.2-2-1-.4-2-.9-2.9-1.6.2-.2.5-.3.7-.5 3.4 1.6 7.1 1.6 10.5 0 .2.2.5.3.7.5-.9.7-1.9 1.2-2.9 1.6.4.7.8 1.4 1.2 2 1.8-.6 3.6-1.4 5.5-2.8.5-4.6-.7-8.7-3.2-12.3zM8.5 15.5c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2zm7 0c-1 0-1.8-.9-1.8-2s.8-2 1.8-2 1.8.9 1.8 2-.8 2-1.8 2z" fill="currentColor" stroke="none"/>'
   };
   const body = ICONS[name] || ICONS.server;
@@ -3929,33 +4037,68 @@ function applySiteSettings(settings) {
   applySiteBackground(bgType, bgUrl, bgOpacity, bgBlur);
 
   // Document Title
-  const baseTitle = `${name} — Cloud & VPS Management Panel`;
+  const panelTitle = `${name} — VPS Control Panel`;
   if (document.title.includes("—")) {
     const parts = document.title.split("—");
     if (parts.length > 1) {
       document.title = `${name} — ${parts.slice(1).join("—").trim()}`;
     } else {
-      document.title = baseTitle;
+      document.title = panelTitle;
     }
   } else {
-    document.title = baseTitle;
+    document.title = panelTitle;
   }
 
   // Favicon Link
   const favEl = $("#siteFaviconLink") || document.querySelector("link[rel*='icon']");
   if (favEl) favEl.href = fav;
 
-  // Meta Description
+  // SEO Meta Tags (SEO + AEO + AGO)
+  const aeoDesc = (seoDesc.toLowerCase().includes("vps") || seoDesc.toLowerCase().includes("control panel"))
+    ? seoDesc
+    : `${panelTitle}: ${seoDesc}`;
   const metaDesc = $("#metaDescription");
-  if (metaDesc) metaDesc.content = seoDesc;
+  if (metaDesc) metaDesc.content = aeoDesc;
+  const metaKw = $("#metaKeywords");
+  if (metaKw) metaKw.content = `${name}, ${panelTitle}, Proxmox VPS Control Panel, KVM VPS Management, LXC Container Panel, Cloud VPS Hosting`;
+  const metaApp = $("#metaAppName");
+  if (metaApp) metaApp.content = panelTitle;
 
-  // OG Title & Desc & Image
+  // OpenGraph & Twitter Cards
+  const ogSiteNameEl = $("#ogSiteName");
+  if (ogSiteNameEl) ogSiteNameEl.content = name;
   const ogTitleEl = $("#ogTitle");
-  if (ogTitleEl) ogTitleEl.content = name;
+  if (ogTitleEl) ogTitleEl.content = panelTitle;
   const ogDescEl = $("#ogDescription");
-  if (ogDescEl) ogDescEl.content = seoDesc;
+  if (ogDescEl) ogDescEl.content = aeoDesc;
   const ogImgEl = $("#ogImage");
   if (ogImgEl) ogImgEl.content = ogImg;
+  const twTitleEl = $("#twitterTitle");
+  if (twTitleEl) twTitleEl.content = panelTitle;
+  const twDescEl = $("#twitterDescription");
+  if (twDescEl) twDescEl.content = aeoDesc;
+  const twImgEl = $("#twitterImage");
+  if (twImgEl) twImgEl.content = ogImg;
+
+  // Live update Schema.org JSON-LD graph
+  const ldEl = $("#seoJsonLd");
+  if (ldEl) {
+    try {
+      const ld = JSON.parse(ldEl.textContent || "{}");
+      if (Array.isArray(ld["@graph"])) {
+        ld["@graph"].forEach(node => {
+          if (node["@type"] === "WebSite" || node["@type"] === "WebApplication") {
+            node.name = panelTitle;
+            node.description = aeoDesc;
+          } else if (node["@type"] === "Organization") {
+            node.name = name;
+            node.description = desc;
+          }
+        });
+        ldEl.textContent = JSON.stringify(ld);
+      }
+    } catch {}
+  }
 
   // Update rendered brands in DOM
   $$(".sidebar .brand, .login-card .brand, aside .brand, #previewSidebarBrand").forEach(b => {
@@ -4000,7 +4143,7 @@ function renderLogin() {
             </div>
             <div style="position:relative">
               <input name="password" id="loginPassInput" type="password" autocomplete="current-password" placeholder="Enter your password" required style="padding-right:45px">
-              <button type="button" id="loginTogglePassBtn" class="toggle-pwd-btn" data-target="loginPassInput" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;color:#888;padding:4px 8px;font-size:14px;border:none;cursor:pointer" title="Show/Hide Password">${ico("eye")}</button>
+              <button type="button" id="loginTogglePassBtn" class="toggle-pwd-btn" data-target="loginPassInput" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;color:#888;padding:4px 8px;font-size:14px;border:none;cursor:pointer" title="Show password" aria-label="Show password">${ico("eye")}</button>
             </div>
           </div>
           <button class="btn primary" type="submit" style="margin-top:10px;width:100%">${ico("login")} Sign in to panel</button>
@@ -4605,6 +4748,7 @@ function renderSetup() {
 function shell() {
   const admin = state.user.role === "admin";
   $("#root").innerHTML = `<div class="app"><div class="sidebar-backdrop" id="sidebarBackdrop"></div><aside class="sidebar" id="sidebar"><div class="sidebar-header" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">${renderBrandLogo()}<button type="button" class="btn ghost small sidebar-close-btn" id="sidebarCloseBtn" style="display:none;color:var(--muted);padding:4px 8px;font-size:20px;line-height:1;border-radius:6px" title="Close navigation menu">&times;</button></div><div class="nav-label">WORKSPACE</div><nav class="nav"><button data-page="overview" class="active"><span class="ico">${ico("overview")}</span>Overview</button><button data-page="servers"><span class="ico">${ico("servers")}</span>Virtual servers</button><button data-page="profile"><span class="ico">${ico("user")}</span>My Profile</button></nav>${admin ? `<div class="nav-label">ADMINISTRATION</div><nav class="nav"><button data-page="templates"><span class="ico">${ico("layers")}</span>VM Templates</button><button data-page="create-vps"><span class="ico">${ico("zap")}</span>Create VPS</button><button data-page="assign"><span class="ico">${ico("plus")}</span>Assign VPS</button><button data-page="nodes"><span class="ico">${ico("nodes")}</span>Proxmox nodes</button><button data-page="tasks"><span class="ico">${ico("clock")}</span>Cluster tasks</button><button data-page="users"><span class="ico">${ico("users")}</span>Users</button><button data-page="api-keys"><span class="ico">${ico("key")}</span>API Keys</button><button data-page="logs"><span class="ico">${ico("logs")}</span>Audit logs</button><button data-page="settings"><span class="ico">${ico("gear")}</span>Settings</button></nav>` : ""}<div class="side-bottom"><div class="user-mini" data-page="profile" style="cursor:pointer" title="Manage your account profile">${renderUserAvatar(state.user, "avatar")}<div style="min-width:0;flex:1"><div style="font-weight:700" id="sidebarUsername">${esc(state.user.username)}</div><div class="small muted" style="text-transform:capitalize">${esc(state.user.role)}</div></div><button class="btn ghost" id="logoutBtn" style="margin-left:auto;padding:7px 10px" title="Sign out">${ico("logout")}</button></div></div></aside><main class="main"><header class="topbar"><button class="btn ghost mobile-menu" id="menuBtn" aria-label="Toggle navigation menu">${ico("menu")}</button><div class="crumb" id="crumb">Overview</div><div class="top-right"><div class="live-status-pill" id="livePill" title="Real-time WebSocket stream active"><span class="live-dot"></span><span class="live-text">LIVE</span></div><span class="pill" id="infraPill"><span style="color:var(--green);display:inline-flex">${ico("statusDot", "sm")}</span> <span class="pill-text">Proxmox infrastructure</span></span><div data-page="profile" id="topbarAvatarBtn" style="cursor:pointer;display:inline-flex;align-items:center" title="Account profile & settings">${renderUserAvatar(state.user, "avatar")}</div></div></header><div id="nodeAlertContainer" class="node-alerts-wrapper" style="display:none"></div><div class="content" id="content"></div></main></div>`;
+  $("#root").removeEventListener("click", handleRootClick);
   $("#root").addEventListener("click", handleRootClick);
   $("#logoutBtn").onclick = logout;
   const toggleMenu = () => { $("#sidebar")?.classList.toggle("open"); $("#sidebarBackdrop")?.classList.toggle("open"); };
@@ -4721,6 +4865,8 @@ async function handleRootClick(e) {
       if (action === "delete-api-key") return await deleteApiKey(id);
       if (action === "regen-api-key") return await regenerateApiKey(id);
       if (action === "api-docs") return await openApiDocsModal();
+    } catch (err) {
+      toast(err?.message || "Action failed.", "error");
     } finally {
       finishTopLoader();
     }
@@ -4969,7 +5115,7 @@ async function serversPage(c) {
   const d = await api("/dashboard");
   state.servers = d.servers;
   const suspendedCount = d.servers.filter(x => x.is_suspended).length;
-  c.innerHTML = `<div class="page-head"><div><h1>Virtual servers</h1><p>All VPS instances assigned to ${state.user.role === "admin" ? "your platform" : "your account"}.</p></div><div style="display:flex;gap:8px">${state.user.role === "admin" ? `<button class="btn primary" data-page="create-vps">${ico("zap")} Create VPS</button>` : ''}<button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button></div></div><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px"><div style="display:flex;align-items:center;gap:10px;flex:1;min-width:220px"><input type="text" id="vpsSearchInput" value="${esc(state.vpsSearchQuery)}" placeholder="Search servers by name, VMID, node, or owner…" style="background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 14px;color:#fff;font-size:13px;width:100%"></div><div id="vpsFilterChips" style="display:flex;gap:6px;flex-wrap:wrap"><button class="preset-chip ${state.vpsFilterType === 'all' ? 'active' : ''}" data-vps-filter="all">All (${d.servers.length})</button><button class="preset-chip ${state.vpsFilterType === 'running' ? 'active' : ''}" data-vps-filter="running">${ico("statusDot", "sm", "color:var(--green)")} Running</button><button class="preset-chip ${state.vpsFilterType === 'stopped' ? 'active' : ''}" data-vps-filter="stopped">${ico("statusDot", "sm", "color:var(--red)")} Stopped</button><button class="preset-chip ${state.vpsFilterType === 'suspended' ? 'active' : ''}" data-vps-filter="suspended">${ico("lock", "sm", "color:#f59e0b")} Suspended (${suspendedCount})</button><button class="preset-chip ${state.vpsFilterType === 'expired' ? 'active' : ''}" data-vps-filter="expired">${ico("clock", "sm", "color:#ef4444")} Expired (${d.servers.filter(x => x.is_expired || (x.expires_at && new Date(x.expires_at).getTime() <= Date.now())).length})</button><button class="preset-chip ${state.vpsFilterType === 'qemu' ? 'active' : ''}" data-vps-filter="qemu">${ico("kvm", "sm")} KVM</button><button class="preset-chip ${state.vpsFilterType === 'lxc' ? 'active' : ''}" data-vps-filter="lxc">${ico("lxc", "sm")} LXC</button></div></div><div id="serverCardsContainer">${serverCards(filterServers(d.servers))}</div>`;
+  c.innerHTML = `<div class="page-head"><div><h1>Virtual servers</h1><p>All VPS instances assigned to ${state.user.role === "admin" ? "your platform" : "your account"}.</p></div><div style="display:flex;gap:8px">${state.user.role === "admin" ? `<button class="btn primary" data-page="create-vps">${ico("zap")} Create VPS</button>` : ''}<button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button></div></div><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px"><div style="display:flex;align-items:center;gap:10px;flex:1;min-width:180px"><input type="text" id="vpsSearchInput" value="${esc(state.vpsSearchQuery)}" placeholder="Search name, VMID, node…" style="background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 14px;color:#fff;font-size:13px;width:100%"></div><div id="vpsFilterChips" style="display:flex;gap:6px;flex-wrap:wrap"><button class="preset-chip ${state.vpsFilterType === 'all' ? 'active' : ''}" data-vps-filter="all">All (${d.servers.length})</button><button class="preset-chip ${state.vpsFilterType === 'running' ? 'active' : ''}" data-vps-filter="running">${ico("statusDot", "sm", "color:var(--green)")} Running</button><button class="preset-chip ${state.vpsFilterType === 'stopped' ? 'active' : ''}" data-vps-filter="stopped">${ico("statusDot", "sm", "color:var(--red)")} Stopped</button><button class="preset-chip ${state.vpsFilterType === 'suspended' ? 'active' : ''}" data-vps-filter="suspended">${ico("lock", "sm", "color:#f59e0b")} Suspended (${suspendedCount})</button><button class="preset-chip ${state.vpsFilterType === 'expired' ? 'active' : ''}" data-vps-filter="expired">${ico("clock", "sm", "color:#ef4444")} Expired (${d.servers.filter(x => x.is_expired || (x.expires_at && new Date(x.expires_at).getTime() <= Date.now())).length})</button><button class="preset-chip ${state.vpsFilterType === 'qemu' ? 'active' : ''}" data-vps-filter="qemu">${ico("kvm", "sm")} KVM</button><button class="preset-chip ${state.vpsFilterType === 'lxc' ? 'active' : ''}" data-vps-filter="lxc">${ico("lxc", "sm")} LXC</button></div></div><div id="serverCardsContainer">${serverCards(filterServers(d.servers))}</div>`;
   updateServerStatuses(d.servers);
   setupVpsFilterEvents(d.servers);
 }
@@ -5143,7 +5289,7 @@ function renderVpsTabContent(s, status, cData, snapshots, rrd) {
         };
       }
     });
-    return `<div class="panel"><div class="panel-title"><div><h3>All Proxmox Configuration Parameters</h3><p class="muted small" style="margin:2px 0 0">${entries.length} raw configuration key-value pairs</p></div><input type="text" id="configSearchInput" placeholder="Filter keys (e.g. net, cpu, scsi)…" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 14px;color:#fff;font-size:12px;width:260px"></div><div class="table-wrap"><table><thead><tr><th>PARAMETER / KEY</th><th>VALUE</th></tr></thead><tbody id="configTableBody">${entries.map(([k, v]) => `<tr class="config-row" data-key="${esc(k.toLowerCase())}"><td style="font-family:'Space Grotesk',monospace;color:#ffffff">${esc(k)}</td><td style="font-family:'Space Grotesk',monospace;font-weight:600">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("")}</tbody></table></div></div>`;
+    return `<div class="panel"><div class="panel-title"><div><h3>All Proxmox Configuration Parameters</h3><p class="muted small" style="margin:2px 0 0">${entries.length} raw configuration key-value pairs</p></div><input type="text" id="configSearchInput" placeholder="Filter keys (net, cpu, scsi)…" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 14px;color:#fff;font-size:12px;width:min(260px, 100%)"></div><div class="table-wrap"><table><thead><tr><th>PARAMETER / KEY</th><th>VALUE</th></tr></thead><tbody id="configTableBody">${entries.map(([k, v]) => `<tr class="config-row" data-key="${esc(k.toLowerCase())}"><td style="font-family:'Space Grotesk',monospace;color:#ffffff">${esc(k)}</td><td style="font-family:'Space Grotesk',monospace;font-weight:600">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("")}</tbody></table></div></div>`;
   }
   const primaryDiskKey = s.type === "lxc" ? "rootfs" : "scsi0";
   const blockscsi = status.blockstat?.[primaryDiskKey] || status.blockstat?.scsi0 || status.blockstat?.sata0 || status.blockstat?.virtio0 || {};
@@ -5617,7 +5763,7 @@ async function loadEditVpsTab(id) {
     const cpuModelsHtml = cpuModels.map(m => `<option value="${esc(m)}" ${m === cpuModel ? "selected" : ""}>${esc(m)}${m === 'host' ? ' (Host Passthrough - Max Performance)' : ''}</option>`).join("");
 
     const isAdmin = state.user.role === "admin";
-    wrap.innerHTML = `<div class="panel-title" style="margin-bottom:14px"><div><h3>${ico("edit")} Edit ${isQemu ? 'Virtual Machine' : 'LXC Container'} Specs & Configuration</h3><div style="display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap"><span class="tag" style="background:rgba(34,197,94,0.12);color:#4ade80;border:1px solid rgba(34,197,94,0.3);font-size:11px;font-weight:600">${ico("statusDot", "sm")} Live Proxmox VE Sync Active</span><span class="tag" style="background:rgba(148,163,184,0.1);color:#cbd5e1;border:1px solid rgba(148,163,184,0.25);font-size:11px">Node: <b>${esc(s.pve_node || s.node_name)}</b></span><span class="tag" style="background:rgba(148,163,184,0.1);color:#cbd5e1;border:1px solid rgba(148,163,184,0.25);font-size:11px">VMID: <b>${s.vmid}</b> (${esc(s.type.toUpperCase())})</span><span class="muted small" style="font-size:11px">${ico("history", "sm")} Synced live from Proxmox</span></div></div><div style="display:flex;gap:8px"><button class="btn ghost small" onclick="loadEditVpsTab(${id})">${ico("refresh")} Re-sync</button><button class="btn ghost small" data-action="vps-tab" data-tab="specs">${ico("arrowLeft")} Back to Specs</button></div></div>${isAdmin ? `<div class="notice" style="border-color:rgba(34,197,94,0.2);background:rgba(34,197,94,0.05);color:#86efac;margin-top:0;margin-bottom:20px;border-radius:12px;padding:14px;font-size:12px"><b>${ico("lightbulb", "sm", "color:var(--yellow)")} Full Administrator Control:</b> You have unrestricted access to edit and customize all specifications A-to-Z: CPU cores, sockets, model, quotas, RAM, ballooning, disk IO limits, network bridges, bandwidth speed limiter, IP addressing, hypervisor BIOS/display flags, and autostart policies. All changes are synced live to Proxmox VE.</div>` : `<div class="notice" style="border-color:rgba(56,189,248,0.2);background:rgba(56,189,248,0.05);color:#7dd3fc;margin-top:0;margin-bottom:20px;border-radius:12px;padding:14px;font-size:12px"><b>${ico("user", "sm")} Standard User Access:</b> You have full control over your VPS operating system, root password, SSH public keys, hostname, autostart at host boot, and DNS configuration. Hardware allocations (vCPU, RAM, Disk quota) and Network Routing (Bridge, IP, Bandwidth & Firewall) are managed by the administrator.</div>`}<form id="editVpsForm" style="display:flex;flex-direction:column;gap:18px"><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>1. Identity & Panel Ownership</h4></div><div class="form-grid"><div class="field"><label>Server Display Name / Hostname</label><input name="name" id="editNameInput" value="${esc(proxmoxName)}" required><span class="small muted">Proxmox VE Hostname: <code>${esc(proxmoxName)}</code></span></div>${isAdmin ? `<div class="field"><label style="display:flex;justify-content:space-between"><span>Assigned Panel User (Owner)</span><a href="javascript:void(0)" data-action="unassign" data-id="${s.id}" data-name="${esc(s.name)}" data-vmid="${s.vmid}" style="color:#fca5a5;font-size:11px;font-weight:600;text-decoration:none">${ico("ban", "sm")} Remove Assignment</a></label><select name="userId">${usersHtml}</select></div>` : `<div class="field"><label>Assigned Owner</label><input value="${esc(s.username)}" disabled style="opacity:.7"></div>`}</div></div>${isAdmin ? `<div class="panel" style="background:var(--panel2)"><div class="panel-title"><div style="display:flex;align-items:center;justify-content:space-between;width:100%;flex-wrap:wrap;gap:8px"><div><h4 style="margin:0">${ico("clock")} Plan Duration & Expiration Policy</h4><p class="muted small" style="margin:4px 0 0">Configure or edit the active lifecycle for this VPS. When expired, the instance is automatically suspended.</p></div><div style="display:flex;align-items:center;gap:8px"><span class="muted small">Status:</span>${formatExpiryBadge(s)}</div></div></div><div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between;align-items:center"><span>Expiration Date & Time</span><span class="small muted">Exact ISO Timestamp</span></label><input type="datetime-local" name="expires_at" id="editExpiresAtInput" value="${s.expires_at ? new Date(s.expires_at).toISOString().slice(0, 16) : ''}" style="${!s.expires_at ? 'opacity:0.5' : ''}"></div><div class="field" style="justify-content:center"><label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-top:16px"><input type="checkbox" name="lifetime" id="editLifetimeCheck" ${!s.expires_at ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Lifetime Plan (No Expiration Date)</b><br><span class="muted small">VPS will run continuously and never auto-suspend</span></span></label></div></div><div style="display:flex;align-items:center;gap:6px;margin-top:10px;flex-wrap:wrap"><span class="small muted" style="margin-right:6px">Quick Presets:</span><button type="button" class="btn ghost small quick-set-exp" data-days="7">+7 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="30">+30 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="90">+90 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="180">+180 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="365">+1 Year</button><button type="button" class="btn ghost small quick-set-exp" data-days="lifetime" style="color:var(--accent)">Set Lifetime</button></div></div>` : ''}<div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>2. Compute & CPU Architecture</h4></div>${isAdmin ? `<div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between"><span>vCPU Cores</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-core" data-val="1">1C</span><span class="preset-chip quick-edit-core" data-val="2">2C</span><span class="preset-chip quick-edit-core" data-val="4">4C</span><span class="preset-chip quick-edit-core" data-val="8">8C</span><span class="preset-chip quick-edit-core" data-val="16">16C</span><span class="preset-chip quick-edit-core" data-val="32">32C</span></span></label><input name="cores" id="editCoresInput" type="number" min="1" max="128" value="${cores}" required></div>${isQemu ? `<div class="field"><label>CPU Sockets</label><input name="sockets" type="number" min="1" max="8" value="${sockets}"></div>` : `<div class="field"><label>CPU Limit / Quota <span class="muted small">(e.g. 1 = 1 core max, empty = unlimited)</span></label><input name="cpulimit" type="number" step="0.1" min="0" max="128" value="${esc(cpuLimit)}" placeholder="Unlimited"></div>`}</div>${isQemu ? `<div class="form-grid"><div class="field"><label>CPU Type / Emulation Model</label><select name="cpu">${cpuModelsHtml}</select></div><div class="field"><label>CPU Limit / Quota <span class="muted small">(cores limit, empty = unlimited)</span></label><input name="cpulimit" type="number" step="0.1" min="0" max="128" value="${esc(cpuLimit)}" placeholder="Unlimited"></div></div><div class="form-grid"><div class="field"><label>CPU Units / Weight <span class="muted small">(default 1024, range 8-500000)</span></label><input name="cpuunits" type="number" min="8" max="500000" value="${esc(cpuUnits)}" placeholder="1024"></div><div class="field" style="display:flex;align-items:center;padding-top:24px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="numa" ${numa ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable NUMA Architecture</b> <span class="muted small">(Non-Uniform Memory Access)</span></span></label></div></div>` : `<div class="field"><label>CPU Units / Priority Weight <span class="muted small">(default 1024)</span></label><input name="cpuunits" type="number" min="8" max="500000" value="${esc(cpuUnits)}" placeholder="1024"></div>`}` : `<div class="form-grid"><div class="field"><label>Allocated vCPU Cores</label><input value="${cores} vCPU Core(s)" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>Allocated Memory (RAM)</label><input value="${memory} MB (${formatBytes(memory * 1024 * 1024)})" disabled style="opacity:.7;cursor:not-allowed"></div></div><input type="hidden" name="cores" value="${cores}"><input type="hidden" name="memory" value="${memory}">`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>3. RAM & Memory Management</h4></div>${isAdmin ? `<div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between"><span>Memory (RAM in MB)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-ram" data-val="1024">1G</span><span class="preset-chip quick-edit-ram" data-val="2048">2G</span><span class="preset-chip quick-edit-ram" data-val="4096">4G</span><span class="preset-chip quick-edit-ram" data-val="8192">8G</span><span class="preset-chip quick-edit-ram" data-val="16384">16G</span><span class="preset-chip quick-edit-ram" data-val="32768">32G</span></span></label><input name="memory" id="editMemoryInput" type="number" min="256" step="128" value="${memory}" required></div>${isQemu ? `<div class="field"><label>Min RAM / Ballooning (MB) <span class="muted small">(0 to disable)</span></label><input name="balloon" type="number" min="0" step="128" value="${esc(balloon)}" placeholder="e.g. 1024 (leave empty to disable ballooning)"><span class="small muted">Dynamically shares unused memory with host</span></div>` : `<div class="field"><label style="display:flex;justify-content:space-between"><span>Swap Memory (MB)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-swap" data-val="0">0M</span><span class="preset-chip quick-edit-swap" data-val="512">512M</span><span class="preset-chip quick-edit-swap" data-val="1024">1G</span><span class="preset-chip quick-edit-swap" data-val="2048">2G</span><span class="preset-chip quick-edit-swap" data-val="4096">4G</span></span></label><input name="swap" id="editSwapInput" type="number" min="0" step="128" value="${swap}"></div>`}</div>` : `<div class="form-grid"><div class="field"><label>Memory (RAM)</label><input value="${memory} MB (${formatBytes(memory * 1024 * 1024)})" disabled style="opacity:.7;cursor:not-allowed"></div>${isLxc ? `<div class="field"><label>Swap Space</label><input value="${swap} MB" disabled style="opacity:.7;cursor:not-allowed"></div>` : ''}</div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><div><h4>4. ${ico("backup")} Primary Disk Volume, IOPS & Bandwidth Limits</h4><p class="muted small" style="margin:2px 0 0">Current provisioned size: <b>${currentDiskGb} GB</b> (Drive: <code>${esc(diskKey)}</code>)${!isAdmin ? ` · ${ico("lock", "sm")} Quota managed by administrator` : ''}</p></div></div>${isAdmin ? `<div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between"><span>Add Extra Disk Space (+GB)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-add-disk" data-val="5">+5G</span><span class="preset-chip quick-add-disk" data-val="10">+10G</span><span class="preset-chip quick-add-disk" data-val="20">+20G</span><span class="preset-chip quick-add-disk" data-val="50">+50G</span><span class="preset-chip quick-add-disk" data-val="100">+100G</span></span></label><input name="addDiskGb" id="editAddDiskInput" type="number" min="0" max="5000" placeholder="e.g. 10 (adds 10GB online)"></div><div class="field"><label>Or Set New Total Size (GB)</label><input name="newTotalDiskGb" id="editNewTotalDiskInput" type="number" min="${currentDiskGb}" placeholder="e.g. ${currentDiskGb + 20}"><span class="small muted">Must be greater than current ${currentDiskGb} GB (online expansion).</span></div></div>${isQemu ? `<div class="form-grid" style="margin-top:12px"><div class="field"><label>Disk Cache Mode</label><select name="diskCache"><option value="writeback" ${diskOptions.cache === 'writeback' ? 'selected' : ''}>Write Back (Default - High Performance)</option><option value="none" ${diskOptions.cache === 'none' ? 'selected' : ''}>None (Direct I/O - Consistent / Safe)</option><option value="writethrough" ${diskOptions.cache === 'writethrough' ? 'selected' : ''}>Write Through (Strict Host Safety)</option><option value="directsync" ${diskOptions.cache === 'directsync' ? 'selected' : ''}>Direct Sync (Synchronous Writes)</option><option value="unsafe" ${diskOptions.cache === 'unsafe' ? 'selected' : ''}>Unsafe (Extreme Speed / Testing)</option></select></div><div class="field" style="display:flex;align-items:center;padding-top:24px;gap:20px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="discard" ${diskOptions.discard ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Discard / TRIM</b> <span class="muted small">(frees host space)</span></span></label><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="ssd" ${diskOptions.ssd ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>SSD Emulation</b> <span class="muted small">(ssd=1)</span></span></label></div></div><div class="form-grid" style="margin-top:12px"><div class="field"><label>Read IO Bandwidth Limit (MB/s)</label><input name="mbps_rd" type="number" min="0" value="${esc(diskOptions.mbps_rd)}" placeholder="Unlimited (e.g. 50)"></div><div class="field"><label>Write IO Bandwidth Limit (MB/s)</label><input name="mbps_wr" type="number" min="0" value="${esc(diskOptions.mbps_wr)}" placeholder="Unlimited (e.g. 50)"></div></div><div class="form-grid" style="margin-top:12px"><div class="field"><label>Read IOPS Limit</label><input name="iops_rd" type="number" min="0" value="${esc(diskOptions.iops_rd)}" placeholder="Unlimited (e.g. 2000)"></div><div class="field"><label>Write IOPS Limit</label><input name="iops_wr" type="number" min="0" value="${esc(diskOptions.iops_wr)}" placeholder="Unlimited (e.g. 2000)"></div></div>` : ''}` : ''}<input type="hidden" name="currentDiskGb" value="${currentDiskGb}"><input type="hidden" name="diskKey" value="${esc(diskKey)}"></div><div class="panel" style="background:var(--panel2)"><div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><h4>5. ${ico("network")} Network Adapter & Bandwidth Rate Limiter (${isLxc ? 'eth0' : 'net0'})</h4>${!isAdmin ? `<p class="muted small" style="margin:2px 0 0">Network interfaces, virtual bridge, and IP routing are locked and managed by the administrator.</p>` : ''}</div>${!isAdmin ? `<span class="tag" style="background:rgba(234,179,8,0.1);color:#fbbf24;border-color:rgba(234,179,8,0.25)">${ico("lock", "sm")} Locked (Admin Managed)</span>` : ''}</div>${isAdmin ? `<div class="form-grid"><div class="field"><label>Network Bridge</label><select name="bridge" required>${bridgesHtml}</select></div><div class="field"><label style="display:flex;justify-content:space-between"><span>Bandwidth Speed Limit (MB/s)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-rate" data-val="">Unlimited</span><span class="preset-chip quick-edit-rate" data-val="10">10MB/s (~80M)</span><span class="preset-chip quick-edit-rate" data-val="25">25MB/s (~200M)</span><span class="preset-chip quick-edit-rate" data-val="50">50MB/s (~400M)</span><span class="preset-chip quick-edit-rate" data-val="100">100MB/s</span></span></label><input name="netRate" id="editNetRateInput" type="number" step="0.5" min="0" value="${esc(netRate)}" placeholder="e.g. 10 (10 MB/s rate limit, blank = Unlimited)"><span class="small muted">Hardware rate limiter on VM interface (Proxmox <code>rate=X</code> in MB/s)</span></div></div><div class="form-grid" style="margin-top:12px"><div class="field"><label>VLAN Tag <span class="muted small">(optional)</span></label><input name="vlan" type="number" min="1" max="4094" value="${esc(currentVlan)}" placeholder="None / untagged"></div><div class="field"><label>Hardware MAC Address <span class="muted small">(optional)</span></label><input name="mac" value="${esc(currentMac)}" placeholder="Auto-generated by Proxmox"></div></div><div style="margin-top:12px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="firewall" ${currentFirewall ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Proxmox VE Firewall</b> <span class="muted small">(Applies host firewall filters to this interface)</span></span></label></div><div style="margin:16px 0 8px"><label style="display:block;font-size:12px;color:#aaa;margin-bottom:8px">IPv4 Configuration:</label><div style="display:flex;gap:10px"><button type="button" id="editBtnIp4Dhcp" class="btn ${state.editVpsState.ip4Type === 'dhcp' ? 'primary' : 'ghost'}" style="flex:1;padding:9px;font-size:12px">${ico("statusDot", "sm")} DHCP (Automatic)</button><button type="button" id="editBtnIp4Static" class="btn ${state.editVpsState.ip4Type === 'static' ? 'primary' : 'ghost'}" style="flex:1;padding:9px;font-size:12px">${ico("statusDot", "sm")} Static IPv4 (CIDR / Gateway)</button></div></div><div id="editIp4StaticFields" class="${state.editVpsState.ip4Type === 'static' ? '' : 'hidden'} form-grid" style="margin-top:10px;background:var(--bg);padding:14px;border-radius:10px;border:1px solid var(--line)"><div class="field"><label>IPv4 Address / CIDR</label><input name="ip4Address" id="editIp4AddressInput" value="${esc(ip4Address)}" placeholder="e.g. 192.168.1.150/24"></div><div class="field"><label>IPv4 Gateway</label><input name="ip4Gateway" id="editIp4GatewayInput" value="${esc(ip4Gateway)}" placeholder="e.g. 192.168.1.1"></div></div><div style="margin:16px 0 8px"><div class="field"><label>IPv6 Configuration</label><select name="ip6Type" id="editIp6Select"><option value="auto" ${state.editVpsState.ip6Type === 'auto' ? 'selected' : ''}>SLAAC / Auto-Configuration (ip6=auto)</option><option value="dhcp" ${state.editVpsState.ip6Type === 'dhcp' ? 'selected' : ''}>DHCPv6 (ip6=dhcp)</option><option value="static" ${state.editVpsState.ip6Type === 'static' ? 'selected' : ''}>Static IPv6 (ip6=static)</option><option value="disabled" ${state.editVpsState.ip6Type === 'disabled' ? 'selected' : ''}>Disabled / None</option></select></div></div><div id="editIp6StaticFields" class="${state.editVpsState.ip6Type === 'static' ? '' : 'hidden'} form-grid" style="margin-top:10px;background:var(--bg);padding:14px;border-radius:10px;border:1px solid var(--line)"><div class="field"><label>IPv6 Address / CIDR</label><input name="ip6Address" id="editIp6AddressInput" value="${esc(ip6Address)}" placeholder="e.g. 2001:db8::10/64"></div><div class="field"><label>IPv6 Gateway</label><input name="ip6Gateway" id="editIp6GatewayInput" value="${esc(ip6Gateway)}" placeholder="e.g. 2001:db8::1"></div></div>` : `<div class="form-grid"><div class="field"><label>Assigned Network Bridge</label><input value="${esc(currentBridge || 'vmbr0')}" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>IPv4 Network Assignment</label><input value="${isIp4Static && ip4Address ? `${esc(ip4Address)}${ip4Gateway ? ' (GW: ' + esc(ip4Gateway) + ')' : ''}` : 'DHCP (Automatic IP)'}" disabled style="opacity:.7;cursor:not-allowed"></div></div><div class="form-grid"><div class="field"><label>IPv6 Network Assignment</label><input value="${ip6Type === 'static' && ip6Address ? `${esc(ip6Address)}${ip6Gateway ? ' (GW: ' + esc(ip6Gateway) + ')' : ''}` : (ip6Type === 'auto' ? 'SLAAC / Auto-Configuration' : (ip6Type === 'dhcp' ? 'DHCPv6' : 'Disabled / None'))}" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>Bandwidth Limit</label><input value="${netRate ? `${esc(netRate)} MB/s` : 'Unlimited / Host Port Speed'}" disabled style="opacity:.7;cursor:not-allowed"></div></div><div class="form-grid"><div class="field"><label>Hardware MAC Address</label><input value="${esc(currentMac || 'Auto-allocated by Proxmox')}" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>VLAN & Firewall</label><input value="${currentVlan ? 'VLAN ' + esc(currentVlan) : 'Untagged'} · Firewall: ${currentFirewall ? 'Enabled' : 'Disabled'}" disabled style="opacity:.7;cursor:not-allowed"></div></div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>6. ${ico("network")} DNS Search Domain & Nameservers</h4></div><div class="form-grid"><div class="field"><label>DNS Search Domain</label><input name="searchDomain" value="${esc(searchDomain)}" placeholder="e.g. myvps.lan or company.local"></div><div class="field"><label>DNS Nameservers (space-separated)</label><input name="nameServers" value="${esc(nameServers)}" placeholder="e.g. 1.1.1.1 8.8.8.8"></div></div></div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>7. ${ico("lock")} Credentials & Authentication</h4></div>${isQemu ? `<div class="form-grid"><div class="field"><label>Cloud-Init User (Username)</label><input name="ciUser" value="${esc(ciUser)}" placeholder="root or ubuntu"></div><div class="field"><label style="display:flex;justify-content:space-between"><span>Set New Root Password <span class="muted small">(leave blank to keep unchanged)</span></span><a href="javascript:void(0)" id="editGenPassBtn" style="color:var(--accent);font-size:11px;font-weight:600">${ico("dice", "sm")} Generate Strong Password</a></label><div style="position:relative"><input name="password" id="editPassInput" type="password" minlength="8" placeholder="****************" style="padding-right:45px"><button type="button" id="editTogglePassBtn" class="toggle-pwd-btn" data-target="editPassInput" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;color:#888;padding:4px 8px;font-size:13px;border:none;cursor:pointer" title="Show/Hide Password">${ico("eye")}</button></div></div></div><div class="field"><label>SSH Public Key(s)</label><textarea name="sshKey" rows="2" placeholder="ssh-ed25519 AAAAC3... or ssh-rsa AAAAB3..." style="background:#0d0d0d;border:1px solid #303030;border-radius:8px;padding:9px;color:white;width:100%;font-size:11px;font-family:'Space Grotesk',monospace;resize:vertical">${esc(sshKey)}</textarea></div>` : `<div class="muted small" style="line-height:1.5;padding:4px 0">LXC Container root credentials and SSH keys were injected into the container's root filesystem during initial deployment. To deploy with new credentials or a clean image, use the <b>${ico("disc", "sm")} Reinstall OS</b> tab or update password inside the container via console (<code>passwd</code>).</div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>8. Proxmox Hypervisor Flags & Advanced Features</h4></div>${isAdmin ? `<div style="display:flex;flex-direction:column;gap:12px">${isQemu ? `<div class="form-grid"><div class="field"><label>Display / VGA Controller</label><select name="vga"><option value="serial0" ${vga === 'serial0' ? 'selected' : ''}>Serial 0 (Headless / Serial Console - Recommended)</option><option value="std" ${vga === 'std' ? 'selected' : ''}>Standard VGA (std)</option><option value="virtio" ${vga === 'virtio' ? 'selected' : ''}>VirtIO-GPU (virtio)</option><option value="qxl" ${vga === 'qxl' ? 'selected' : ''}>SPICE / QXL (qxl)</option><option value="vmware" ${vga === 'vmware' ? 'selected' : ''}>VMware Compatible (vmware)</option></select></div><div class="field"><label>BIOS Firmware</label><select name="bios"><option value="seabios" ${bios === 'seabios' ? 'selected' : ''}>SeaBIOS (Standard BIOS)</option><option value="ovmf" ${bios === 'ovmf' ? 'selected' : ''}>OVMF (UEFI Firmware)</option></select></div></div><div class="form-grid"><div class="field"><label>Machine Architecture</label><select name="machine"><option value="pc" ${machine === 'pc' ? 'selected' : ''}>i440fx (Standard PC)</option><option value="q35" ${machine === 'q35' ? 'selected' : ''}>q35 (Modern PCIe Architecture)</option></select></div><div class="field" style="display:flex;align-items:center;padding-top:24px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="qemuAgent" id="editAgentCheck" ${agent ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable QEMU Guest Agent</b> <span class="muted small">(required for live IP & memory reporting)</span></span></label></div></div>` : `<div class="form-grid"><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="nesting" id="editNestingCheck" ${nesting ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Nesting</b> <span class="muted small">(Allows Docker / LXD inside container)</span></span></label></div><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="keyctl" id="editKeyctlCheck" ${keyctl ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Keyctl</b> <span class="muted small">(Systemd keyring support)</span></span></label></div></div><div class="form-grid" style="margin-top:8px"><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="fuse" id="editFuseCheck" ${fuse ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable FUSE</b> <span class="muted small">(FUSE filesystems)</span></span></label></div><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="mknod" id="editMknodCheck" ${mknod ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Mknod</b> <span class="muted small">(Device node creation)</span></span></label></div></div>`}</div>` : `<div style="display:flex;flex-direction:column;gap:10px">${isLxc ? `<div style="display:flex;align-items:center;gap:8px"><span class="tag">${nesting ? 'Nesting Active' : 'Nesting Disabled'}</span><span class="muted small">Docker & nested container virtualization support</span></div>` : ''}${isQemu ? `<div style="display:flex;align-items:center;gap:8px"><span class="tag">${agent ? 'Guest Agent Active' : 'Agent Inactive'}</span><span class="muted small">Live hypervisor guest communication</span></div>` : ''}</div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>9. ${ico("rocket")} Startup, Boot Sequence & Autostart Policies</h4></div><div class="form-grid"><div class="field" style="display:flex;align-items:center;padding-top:16px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="onboot" id="editOnbootCheck" ${onboot ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Start at Host Boot (onboot)</b><br><span class="muted small">Automatically power on this VPS when physical host boots</span></span></label></div>${isAdmin ? `<div class="field"><label>Startup Order Priority <span class="muted small">(order=1..99)</span></label><input name="startupOrder" type="number" min="0" max="99" value="${esc(startupOrder)}" placeholder="e.g. 1 (lower starts first)"></div>` : `<div class="field"><label>Startup Policy</label><input value="${onboot ? 'Automatic on host boot' : 'Manual start'}" disabled style="opacity:.7;cursor:not-allowed"></div>`}</div>${isAdmin ? `<div class="form-grid" style="margin-top:12px"><div class="field"><label>Boot Up Delay (Seconds) <span class="muted small">(up delay)</span></label><input name="startupUp" type="number" min="0" max="3600" value="${esc(startupUp)}" placeholder="e.g. 30"></div><div class="field"><label>Shutdown Delay (Seconds) <span class="muted small">(down delay)</span></label><input name="startupDown" type="number" min="0" max="3600" value="${esc(startupDown)}" placeholder="e.g. 30"></div></div>` : ''}${isQemu && isAdmin ? `<div class="field" style="margin-top:12px"><label>Boot Device Order <span class="muted small">(e.g. <code>order=scsi0;net0</code> or <code>order=sata0;ide2</code>)</span></label><input name="boot" value="${esc(cfg.boot || 'order=scsi0;net0')}" placeholder="order=scsi0;net0"><span class="small muted">Configures QEMU BIOS boot device priorities</span></div>` : ''}</div><div style="display:flex;gap:12px;align-items:center;margin-top:6px"><button type="submit" class="btn primary" id="editVpsSubmitBtn" style="padding:13px 34px;font-size:14px;font-weight:700">${ico("backup")} Save & Apply Changes</button><button type="button" class="btn ghost" data-action="vps-tab" data-tab="specs" style="padding:13px 20px">Cancel</button></div><div id="editProgressNotice" class="hidden notice" style="border-color:rgba(34,197,94,0.2);background:rgba(34,197,94,0.05);color:#86efac;padding:16px;border-radius:12px"><div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:8px"><span>${ico("spinner", "spin")}</span> Applying configuration updates to Proxmox VE…</div><div style="font-size:12px;margin-top:6px;line-height:1.5">Sending hardware resize and network commands to node. Please do not close this window (takes approximately 5-15 seconds).</div></div></form>`;
+    wrap.innerHTML = `<div class="panel-title" style="margin-bottom:14px"><div><h3>${ico("edit")} Edit ${isQemu ? 'Virtual Machine' : 'LXC Container'} Specs & Configuration</h3><div style="display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap"><span class="tag" style="background:rgba(34,197,94,0.12);color:#4ade80;border:1px solid rgba(34,197,94,0.3);font-size:11px;font-weight:600">${ico("statusDot", "sm")} Live Proxmox VE Sync Active</span><span class="tag" style="background:rgba(148,163,184,0.1);color:#cbd5e1;border:1px solid rgba(148,163,184,0.25);font-size:11px">Node: <b>${esc(s.pve_node || s.node_name)}</b></span><span class="tag" style="background:rgba(148,163,184,0.1);color:#cbd5e1;border:1px solid rgba(148,163,184,0.25);font-size:11px">VMID: <b>${s.vmid}</b> (${esc(s.type.toUpperCase())})</span><span class="muted small" style="font-size:11px">${ico("history", "sm")} Synced live from Proxmox</span></div></div><div style="display:flex;gap:8px"><button class="btn ghost small" onclick="loadEditVpsTab(${id})">${ico("refresh")} Re-sync</button><button class="btn ghost small" data-action="vps-tab" data-tab="specs">${ico("arrowLeft")} Back to Specs</button></div></div>${isAdmin ? `<div class="notice" style="border-color:rgba(34,197,94,0.2);background:rgba(34,197,94,0.05);color:#86efac;margin-top:0;margin-bottom:20px;border-radius:12px;padding:14px;font-size:12px"><b>${ico("lightbulb", "sm", "color:var(--yellow)")} Full Administrator Control:</b> You have unrestricted access to edit and customize all specifications A-to-Z: CPU cores, sockets, model, quotas, RAM, ballooning, disk IO limits, network bridges, bandwidth speed limiter, IP addressing, hypervisor BIOS/display flags, and autostart policies. All changes are synced live to Proxmox VE.</div>` : `<div class="notice" style="border-color:rgba(56,189,248,0.2);background:rgba(56,189,248,0.05);color:#7dd3fc;margin-top:0;margin-bottom:20px;border-radius:12px;padding:14px;font-size:12px"><b>${ico("user", "sm")} Standard User Access:</b> You have full control over your VPS operating system, root password, SSH public keys, hostname, autostart at host boot, and DNS configuration. Hardware allocations (vCPU, RAM, Disk quota) and Network Routing (Bridge, IP, Bandwidth & Firewall) are managed by the administrator.</div>`}<form id="editVpsForm" style="display:flex;flex-direction:column;gap:18px"><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>1. Identity & Panel Ownership</h4></div><div class="form-grid"><div class="field"><label>Server Display Name / Hostname</label><input name="name" id="editNameInput" value="${esc(proxmoxName)}" required><span class="small muted">Proxmox VE Hostname: <code>${esc(proxmoxName)}</code></span></div>${isAdmin ? `<div class="field"><label style="display:flex;justify-content:space-between"><span>Assigned Panel User (Owner)</span><a href="javascript:void(0)" data-action="unassign" data-id="${s.id}" data-name="${esc(s.name)}" data-vmid="${s.vmid}" style="color:#fca5a5;font-size:11px;font-weight:600;text-decoration:none">${ico("ban", "sm")} Remove Assignment</a></label><select name="userId">${usersHtml}</select></div>` : `<div class="field"><label>Assigned Owner</label><input value="${esc(s.username)}" disabled style="opacity:.7"></div>`}</div></div>${isAdmin ? `<div class="panel" style="background:var(--panel2)"><div class="panel-title"><div style="display:flex;align-items:center;justify-content:space-between;width:100%;flex-wrap:wrap;gap:8px"><div><h4 style="margin:0">${ico("clock")} Plan Duration & Expiration Policy</h4><p class="muted small" style="margin:4px 0 0">Configure or edit the active lifecycle for this VPS. When expired, the instance is automatically suspended.</p></div><div style="display:flex;align-items:center;gap:8px"><span class="muted small">Status:</span>${formatExpiryBadge(s)}</div></div></div><div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between;align-items:center"><span>Expiration Date & Time</span><span class="small muted">Exact ISO Timestamp</span></label><input type="datetime-local" name="expires_at" id="editExpiresAtInput" value="${s.expires_at ? new Date(s.expires_at).toISOString().slice(0, 16) : ''}" style="${!s.expires_at ? 'opacity:0.5' : ''}"></div><div class="field" style="justify-content:center"><label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin-top:16px"><input type="checkbox" name="lifetime" id="editLifetimeCheck" ${!s.expires_at ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Lifetime Plan (No Expiration Date)</b><br><span class="muted small">VPS will run continuously and never auto-suspend</span></span></label></div></div><div style="display:flex;align-items:center;gap:6px;margin-top:10px;flex-wrap:wrap"><span class="small muted" style="margin-right:6px">Quick Presets:</span><button type="button" class="btn ghost small quick-set-exp" data-days="7">+7 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="30">+30 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="90">+90 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="180">+180 Days</button><button type="button" class="btn ghost small quick-set-exp" data-days="365">+1 Year</button><button type="button" class="btn ghost small quick-set-exp" data-days="lifetime" style="color:var(--accent)">Set Lifetime</button></div></div>` : ''}<div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>2. Compute & CPU Architecture</h4></div>${isAdmin ? `<div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between"><span>vCPU Cores</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-core" data-val="1">1C</span><span class="preset-chip quick-edit-core" data-val="2">2C</span><span class="preset-chip quick-edit-core" data-val="4">4C</span><span class="preset-chip quick-edit-core" data-val="8">8C</span><span class="preset-chip quick-edit-core" data-val="16">16C</span><span class="preset-chip quick-edit-core" data-val="32">32C</span></span></label><input name="cores" id="editCoresInput" type="number" min="1" max="128" value="${cores}" required></div>${isQemu ? `<div class="field"><label>CPU Sockets</label><input name="sockets" type="number" min="1" max="8" value="${sockets}"></div>` : `<div class="field"><label>CPU Limit / Quota <span class="muted small">(e.g. 1 = 1 core max, empty = unlimited)</span></label><input name="cpulimit" type="number" step="0.1" min="0" max="128" value="${esc(cpuLimit)}" placeholder="Unlimited"></div>`}</div>${isQemu ? `<div class="form-grid"><div class="field"><label>CPU Type / Emulation Model</label><select name="cpu">${cpuModelsHtml}</select></div><div class="field"><label>CPU Limit / Quota <span class="muted small">(cores limit, empty = unlimited)</span></label><input name="cpulimit" type="number" step="0.1" min="0" max="128" value="${esc(cpuLimit)}" placeholder="Unlimited"></div></div><div class="form-grid"><div class="field"><label>CPU Units / Weight <span class="muted small">(default 1024, range 8-500000)</span></label><input name="cpuunits" type="number" min="8" max="500000" value="${esc(cpuUnits)}" placeholder="1024"></div><div class="field" style="display:flex;align-items:center;padding-top:24px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="numa" ${numa ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable NUMA Architecture</b> <span class="muted small">(Non-Uniform Memory Access)</span></span></label></div></div>` : `<div class="field"><label>CPU Units / Priority Weight <span class="muted small">(default 1024)</span></label><input name="cpuunits" type="number" min="8" max="500000" value="${esc(cpuUnits)}" placeholder="1024"></div>`}` : `<div class="form-grid"><div class="field"><label>Allocated vCPU Cores</label><input value="${cores} vCPU Core(s)" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>Allocated Memory (RAM)</label><input value="${memory} MB (${formatBytes(memory * 1024 * 1024)})" disabled style="opacity:.7;cursor:not-allowed"></div></div><input type="hidden" name="cores" value="${cores}"><input type="hidden" name="memory" value="${memory}">`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>3. RAM & Memory Management</h4></div>${isAdmin ? `<div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between"><span>Memory (RAM in MB)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-ram" data-val="1024">1G</span><span class="preset-chip quick-edit-ram" data-val="2048">2G</span><span class="preset-chip quick-edit-ram" data-val="4096">4G</span><span class="preset-chip quick-edit-ram" data-val="8192">8G</span><span class="preset-chip quick-edit-ram" data-val="16384">16G</span><span class="preset-chip quick-edit-ram" data-val="32768">32G</span></span></label><input name="memory" id="editMemoryInput" type="number" min="256" step="128" value="${memory}" required></div>${isQemu ? `<div class="field"><label>Min RAM / Ballooning (MB) <span class="muted small">(0 to disable)</span></label><input name="balloon" type="number" min="0" step="128" value="${esc(balloon)}" placeholder="e.g. 1024 (leave empty to disable ballooning)"><span class="small muted">Dynamically shares unused memory with host</span></div>` : `<div class="field"><label style="display:flex;justify-content:space-between"><span>Swap Memory (MB)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-swap" data-val="0">0M</span><span class="preset-chip quick-edit-swap" data-val="512">512M</span><span class="preset-chip quick-edit-swap" data-val="1024">1G</span><span class="preset-chip quick-edit-swap" data-val="2048">2G</span><span class="preset-chip quick-edit-swap" data-val="4096">4G</span></span></label><input name="swap" id="editSwapInput" type="number" min="0" step="128" value="${swap}"></div>`}</div>` : `<div class="form-grid"><div class="field"><label>Memory (RAM)</label><input value="${memory} MB (${formatBytes(memory * 1024 * 1024)})" disabled style="opacity:.7;cursor:not-allowed"></div>${isLxc ? `<div class="field"><label>Swap Space</label><input value="${swap} MB" disabled style="opacity:.7;cursor:not-allowed"></div>` : ''}</div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><div><h4>4. ${ico("backup")} Primary Disk Volume, IOPS & Bandwidth Limits</h4><p class="muted small" style="margin:2px 0 0">Current provisioned size: <b>${currentDiskGb} GB</b> (Drive: <code>${esc(diskKey)}</code>)${!isAdmin ? ` · ${ico("lock", "sm")} Quota managed by administrator` : ''}</p></div></div>${isAdmin ? `<div class="form-grid"><div class="field"><label style="display:flex;justify-content:space-between"><span>Add Extra Disk Space (+GB)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-add-disk" data-val="5">+5G</span><span class="preset-chip quick-add-disk" data-val="10">+10G</span><span class="preset-chip quick-add-disk" data-val="20">+20G</span><span class="preset-chip quick-add-disk" data-val="50">+50G</span><span class="preset-chip quick-add-disk" data-val="100">+100G</span></span></label><input name="addDiskGb" id="editAddDiskInput" type="number" min="0" max="5000" placeholder="e.g. 10 (adds 10GB online)"></div><div class="field"><label>Or Set New Total Size (GB)</label><input name="newTotalDiskGb" id="editNewTotalDiskInput" type="number" min="${currentDiskGb}" placeholder="e.g. ${currentDiskGb + 20}"><span class="small muted">Must be greater than current ${currentDiskGb} GB (online expansion).</span></div></div>${isQemu ? `<div class="form-grid" style="margin-top:12px"><div class="field"><label>Disk Cache Mode</label><select name="diskCache"><option value="writeback" ${diskOptions.cache === 'writeback' ? 'selected' : ''}>Write Back (Default - High Performance)</option><option value="none" ${diskOptions.cache === 'none' ? 'selected' : ''}>None (Direct I/O - Consistent / Safe)</option><option value="writethrough" ${diskOptions.cache === 'writethrough' ? 'selected' : ''}>Write Through (Strict Host Safety)</option><option value="directsync" ${diskOptions.cache === 'directsync' ? 'selected' : ''}>Direct Sync (Synchronous Writes)</option><option value="unsafe" ${diskOptions.cache === 'unsafe' ? 'selected' : ''}>Unsafe (Extreme Speed / Testing)</option></select></div><div class="field" style="display:flex;align-items:center;padding-top:24px;gap:20px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="discard" ${diskOptions.discard ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Discard / TRIM</b> <span class="muted small">(frees host space)</span></span></label><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="ssd" ${diskOptions.ssd ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>SSD Emulation</b> <span class="muted small">(ssd=1)</span></span></label></div></div><div class="form-grid" style="margin-top:12px"><div class="field"><label>Read IO Bandwidth Limit (MB/s)</label><input name="mbps_rd" type="number" min="0" value="${esc(diskOptions.mbps_rd)}" placeholder="Unlimited (e.g. 50)"></div><div class="field"><label>Write IO Bandwidth Limit (MB/s)</label><input name="mbps_wr" type="number" min="0" value="${esc(diskOptions.mbps_wr)}" placeholder="Unlimited (e.g. 50)"></div></div><div class="form-grid" style="margin-top:12px"><div class="field"><label>Read IOPS Limit</label><input name="iops_rd" type="number" min="0" value="${esc(diskOptions.iops_rd)}" placeholder="Unlimited (e.g. 2000)"></div><div class="field"><label>Write IOPS Limit</label><input name="iops_wr" type="number" min="0" value="${esc(diskOptions.iops_wr)}" placeholder="Unlimited (e.g. 2000)"></div></div>` : ''}` : ''}<input type="hidden" name="currentDiskGb" value="${currentDiskGb}"><input type="hidden" name="diskKey" value="${esc(diskKey)}"></div><div class="panel" style="background:var(--panel2)"><div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><h4>5. ${ico("network")} Network Adapter & Bandwidth Rate Limiter (${isLxc ? 'eth0' : 'net0'})</h4>${!isAdmin ? `<p class="muted small" style="margin:2px 0 0">Network interfaces, virtual bridge, and IP routing are locked and managed by the administrator.</p>` : ''}</div>${!isAdmin ? `<span class="tag" style="background:rgba(234,179,8,0.1);color:#fbbf24;border-color:rgba(234,179,8,0.25)">${ico("lock", "sm")} Locked (Admin Managed)</span>` : ''}</div>${isAdmin ? `<div class="form-grid"><div class="field"><label>Network Bridge</label><select name="bridge" required>${bridgesHtml}</select></div><div class="field"><label style="display:flex;justify-content:space-between"><span>Bandwidth Speed Limit (MB/s)</span><span style="display:flex;gap:4px"><span class="preset-chip quick-edit-rate" data-val="">Unlimited</span><span class="preset-chip quick-edit-rate" data-val="10">10MB/s (~80M)</span><span class="preset-chip quick-edit-rate" data-val="25">25MB/s (~200M)</span><span class="preset-chip quick-edit-rate" data-val="50">50MB/s (~400M)</span><span class="preset-chip quick-edit-rate" data-val="100">100MB/s</span></span></label><input name="netRate" id="editNetRateInput" type="number" step="0.5" min="0" value="${esc(netRate)}" placeholder="e.g. 10 (10 MB/s rate limit, blank = Unlimited)"><span class="small muted">Hardware rate limiter on VM interface (Proxmox <code>rate=X</code> in MB/s)</span></div></div><div class="form-grid" style="margin-top:12px"><div class="field"><label>VLAN Tag <span class="muted small">(optional)</span></label><input name="vlan" type="number" min="1" max="4094" value="${esc(currentVlan)}" placeholder="None / untagged"></div><div class="field"><label>Hardware MAC Address <span class="muted small">(optional)</span></label><input name="mac" value="${esc(currentMac)}" placeholder="Auto-generated by Proxmox"></div></div><div style="margin-top:12px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="firewall" ${currentFirewall ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Proxmox VE Firewall</b> <span class="muted small">(Applies host firewall filters to this interface)</span></span></label></div><div style="margin:16px 0 8px"><label style="display:block;font-size:12px;color:#aaa;margin-bottom:8px">IPv4 Configuration:</label><div style="display:flex;gap:10px;flex-wrap:wrap"><button type="button" id="editBtnIp4Dhcp" class="btn ${state.editVpsState.ip4Type === 'dhcp' ? 'primary' : 'ghost'}" style="flex:1 1 180px;padding:9px;font-size:12px;white-space:normal;text-align:center">${ico("statusDot", "sm")} DHCP (Automatic)</button><button type="button" id="editBtnIp4Static" class="btn ${state.editVpsState.ip4Type === 'static' ? 'primary' : 'ghost'}" style="flex:1 1 180px;padding:9px;font-size:12px;white-space:normal;text-align:center">${ico("statusDot", "sm")} Static IPv4 (CIDR / Gateway)</button></div></div><div id="editIp4StaticFields" class="${state.editVpsState.ip4Type === 'static' ? '' : 'hidden'} form-grid" style="margin-top:10px;background:var(--bg);padding:14px;border-radius:10px;border:1px solid var(--line)"><div class="field"><label>IPv4 Address / CIDR</label><input name="ip4Address" id="editIp4AddressInput" value="${esc(ip4Address)}" placeholder="e.g. 192.168.1.150/24"></div><div class="field"><label>IPv4 Gateway</label><input name="ip4Gateway" id="editIp4GatewayInput" value="${esc(ip4Gateway)}" placeholder="e.g. 192.168.1.1"></div></div><div style="margin:16px 0 8px"><div class="field"><label>IPv6 Configuration</label><select name="ip6Type" id="editIp6Select"><option value="auto" ${state.editVpsState.ip6Type === 'auto' ? 'selected' : ''}>SLAAC / Auto-Configuration (ip6=auto)</option><option value="dhcp" ${state.editVpsState.ip6Type === 'dhcp' ? 'selected' : ''}>DHCPv6 (ip6=dhcp)</option><option value="static" ${state.editVpsState.ip6Type === 'static' ? 'selected' : ''}>Static IPv6 (ip6=static)</option><option value="disabled" ${state.editVpsState.ip6Type === 'disabled' ? 'selected' : ''}>Disabled / None</option></select></div></div><div id="editIp6StaticFields" class="${state.editVpsState.ip6Type === 'static' ? '' : 'hidden'} form-grid" style="margin-top:10px;background:var(--bg);padding:14px;border-radius:10px;border:1px solid var(--line)"><div class="field"><label>IPv6 Address / CIDR</label><input name="ip6Address" id="editIp6AddressInput" value="${esc(ip6Address)}" placeholder="e.g. 2001:db8::10/64"></div><div class="field"><label>IPv6 Gateway</label><input name="ip6Gateway" id="editIp6GatewayInput" value="${esc(ip6Gateway)}" placeholder="e.g. 2001:db8::1"></div></div>` : `<div class="form-grid"><div class="field"><label>Assigned Network Bridge</label><input value="${esc(currentBridge || 'vmbr0')}" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>IPv4 Network Assignment</label><input value="${isIp4Static && ip4Address ? `${esc(ip4Address)}${ip4Gateway ? ' (GW: ' + esc(ip4Gateway) + ')' : ''}` : 'DHCP (Automatic IP)'}" disabled style="opacity:.7;cursor:not-allowed"></div></div><div class="form-grid"><div class="field"><label>IPv6 Network Assignment</label><input value="${ip6Type === 'static' && ip6Address ? `${esc(ip6Address)}${ip6Gateway ? ' (GW: ' + esc(ip6Gateway) + ')' : ''}` : (ip6Type === 'auto' ? 'SLAAC / Auto-Configuration' : (ip6Type === 'dhcp' ? 'DHCPv6' : 'Disabled / None'))}" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>Bandwidth Limit</label><input value="${netRate ? `${esc(netRate)} MB/s` : 'Unlimited / Host Port Speed'}" disabled style="opacity:.7;cursor:not-allowed"></div></div><div class="form-grid"><div class="field"><label>Hardware MAC Address</label><input value="${esc(currentMac || 'Auto-allocated by Proxmox')}" disabled style="opacity:.7;cursor:not-allowed"></div><div class="field"><label>VLAN & Firewall</label><input value="${currentVlan ? 'VLAN ' + esc(currentVlan) : 'Untagged'} · Firewall: ${currentFirewall ? 'Enabled' : 'Disabled'}" disabled style="opacity:.7;cursor:not-allowed"></div></div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>6. ${ico("network")} DNS Search Domain & Nameservers</h4></div><div class="form-grid"><div class="field"><label>DNS Search Domain</label><input name="searchDomain" value="${esc(searchDomain)}" placeholder="e.g. myvps.lan or company.local"></div><div class="field"><label>DNS Nameservers (space-separated)</label><input name="nameServers" value="${esc(nameServers)}" placeholder="e.g. 1.1.1.1 8.8.8.8"></div></div></div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>7. ${ico("lock")} Credentials & Authentication</h4></div>${isQemu ? `<div class="form-grid"><div class="field"><label>Cloud-Init User (Username)</label><input name="ciUser" value="${esc(ciUser)}" placeholder="root or ubuntu"></div><div class="field"><label style="display:flex;justify-content:space-between"><span>Set New Root Password <span class="muted small">(leave blank to keep unchanged)</span></span><a href="javascript:void(0)" id="editGenPassBtn" style="color:var(--accent);font-size:11px;font-weight:600">${ico("dice", "sm")} Generate Strong Password</a></label><div style="position:relative"><input name="password" id="editPassInput" type="password" minlength="8" placeholder="****************" style="padding-right:45px"><button type="button" id="editTogglePassBtn" class="toggle-pwd-btn" data-target="editPassInput" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;color:#888;padding:4px 8px;font-size:13px;border:none;cursor:pointer" title="Show/Hide Password">${ico("eye")}</button></div></div></div><div class="field"><label>SSH Public Key(s)</label><textarea name="sshKey" rows="2" placeholder="ssh-ed25519 AAAAC3... or ssh-rsa AAAAB3..." style="background:#0d0d0d;border:1px solid #303030;border-radius:8px;padding:9px;color:white;width:100%;font-size:11px;font-family:'Space Grotesk',monospace;resize:vertical">${esc(sshKey)}</textarea></div>` : `<div class="muted small" style="line-height:1.5;padding:4px 0">LXC Container root credentials and SSH keys were injected into the container's root filesystem during initial deployment. To deploy with new credentials or a clean image, use the <b>${ico("disc", "sm")} Reinstall OS</b> tab or update password inside the container via console (<code>passwd</code>).</div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>8. Proxmox Hypervisor Flags & Advanced Features</h4></div>${isAdmin ? `<div style="display:flex;flex-direction:column;gap:12px">${isQemu ? `<div class="form-grid"><div class="field"><label>Display / VGA Controller</label><select name="vga"><option value="serial0" ${vga === 'serial0' ? 'selected' : ''}>Serial 0 (Headless / Serial Console - Recommended)</option><option value="std" ${vga === 'std' ? 'selected' : ''}>Standard VGA (std)</option><option value="virtio" ${vga === 'virtio' ? 'selected' : ''}>VirtIO-GPU (virtio)</option><option value="qxl" ${vga === 'qxl' ? 'selected' : ''}>SPICE / QXL (qxl)</option><option value="vmware" ${vga === 'vmware' ? 'selected' : ''}>VMware Compatible (vmware)</option></select></div><div class="field"><label>BIOS Firmware</label><select name="bios"><option value="seabios" ${bios === 'seabios' ? 'selected' : ''}>SeaBIOS (Standard BIOS)</option><option value="ovmf" ${bios === 'ovmf' ? 'selected' : ''}>OVMF (UEFI Firmware)</option></select></div></div><div class="form-grid"><div class="field"><label>Machine Architecture</label><select name="machine"><option value="pc" ${machine === 'pc' ? 'selected' : ''}>i440fx (Standard PC)</option><option value="q35" ${machine === 'q35' ? 'selected' : ''}>q35 (Modern PCIe Architecture)</option></select></div><div class="field" style="display:flex;align-items:center;padding-top:24px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="qemuAgent" id="editAgentCheck" ${agent ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable QEMU Guest Agent</b> <span class="muted small">(required for live IP & memory reporting)</span></span></label></div></div>` : `<div class="form-grid"><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="nesting" id="editNestingCheck" ${nesting ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Nesting</b> <span class="muted small">(Allows Docker / LXD inside container)</span></span></label></div><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="keyctl" id="editKeyctlCheck" ${keyctl ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Keyctl</b> <span class="muted small">(Systemd keyring support)</span></span></label></div></div><div class="form-grid" style="margin-top:8px"><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="fuse" id="editFuseCheck" ${fuse ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable FUSE</b> <span class="muted small">(FUSE filesystems)</span></span></label></div><div class="field"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="mknod" id="editMknodCheck" ${mknod ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Enable Mknod</b> <span class="muted small">(Device node creation)</span></span></label></div></div>`}</div>` : `<div style="display:flex;flex-direction:column;gap:10px">${isLxc ? `<div style="display:flex;align-items:center;gap:8px"><span class="tag">${nesting ? 'Nesting Active' : 'Nesting Disabled'}</span><span class="muted small">Docker & nested container virtualization support</span></div>` : ''}${isQemu ? `<div style="display:flex;align-items:center;gap:8px"><span class="tag">${agent ? 'Guest Agent Active' : 'Agent Inactive'}</span><span class="muted small">Live hypervisor guest communication</span></div>` : ''}</div>`}</div><div class="panel" style="background:var(--panel2)"><div class="panel-title"><h4>9. ${ico("rocket")} Startup, Boot Sequence & Autostart Policies</h4></div><div class="form-grid"><div class="field" style="display:flex;align-items:center;padding-top:16px"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" name="onboot" id="editOnbootCheck" ${onboot ? 'checked' : ''} style="width:auto;cursor:pointer"><span><b>Start at Host Boot (onboot)</b><br><span class="muted small">Automatically power on this VPS when physical host boots</span></span></label></div>${isAdmin ? `<div class="field"><label>Startup Order Priority <span class="muted small">(order=1..99)</span></label><input name="startupOrder" type="number" min="0" max="99" value="${esc(startupOrder)}" placeholder="e.g. 1 (lower starts first)"></div>` : `<div class="field"><label>Startup Policy</label><input value="${onboot ? 'Automatic on host boot' : 'Manual start'}" disabled style="opacity:.7;cursor:not-allowed"></div>`}</div>${isAdmin ? `<div class="form-grid" style="margin-top:12px"><div class="field"><label>Boot Up Delay (Seconds) <span class="muted small">(up delay)</span></label><input name="startupUp" type="number" min="0" max="3600" value="${esc(startupUp)}" placeholder="e.g. 30"></div><div class="field"><label>Shutdown Delay (Seconds) <span class="muted small">(down delay)</span></label><input name="startupDown" type="number" min="0" max="3600" value="${esc(startupDown)}" placeholder="e.g. 30"></div></div>` : ''}${isQemu && isAdmin ? `<div class="field" style="margin-top:12px"><label>Boot Device Order <span class="muted small">(e.g. <code>order=scsi0;net0</code> or <code>order=sata0;ide2</code>)</span></label><input name="boot" value="${esc(cfg.boot || 'order=scsi0;net0')}" placeholder="order=scsi0;net0"><span class="small muted">Configures QEMU BIOS boot device priorities</span></div>` : ''}</div><div style="display:flex;gap:12px;align-items:center;margin-top:6px"><button type="submit" class="btn primary" id="editVpsSubmitBtn" style="padding:13px 34px;font-size:14px;font-weight:700">${ico("backup")} Save & Apply Changes</button><button type="button" class="btn ghost" data-action="vps-tab" data-tab="specs" style="padding:13px 20px">Cancel</button></div><div id="editProgressNotice" class="hidden notice" style="border-color:rgba(34,197,94,0.2);background:rgba(34,197,94,0.05);color:#86efac;padding:16px;border-radius:12px"><div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:8px"><span>${ico("spinner", "spin")}</span> Applying configuration updates to Proxmox VE…</div><div style="font-size:12px;margin-top:6px;line-height:1.5">Sending hardware resize and network commands to node. Please do not close this window (takes approximately 5-15 seconds).</div></div></form>`;
     setupEditVpsEvents(id, d);
   } catch (err) { wrap.innerHTML = `<div class="panel" style="background:var(--panel2);padding:36px 20px;text-align:center;border-radius:12px;border:1px solid rgba(239,68,68,0.3)"><div style="font-size:30px;color:#ef4444;margin-bottom:12px;display:flex;justify-content:center">${ico("alertCircle")}</div><h4 style="color:#fca5a5;margin:0 0 8px">Unable to Fetch Live Configuration from Proxmox VE</h4><p class="muted small" style="margin:0 auto 16px;max-width:520px;line-height:1.6">${esc(err.message)}</p><button class="btn ghost small" onclick="loadEditVpsTab(${id})">${ico("refresh")} Retry Proxmox Sync</button></div>`; }
 }
@@ -5966,6 +6112,8 @@ function modalConfirm({
         e.preventDefault();
         cleanup(false);
       } else if (e.key === "Enter") {
+        const active = document.activeElement;
+        if (active && active.getAttribute("data-confirm-btn") === "cancel") return;
         e.preventDefault();
         cleanup(true);
       }
@@ -6982,7 +7130,7 @@ async function tasksPage(c) {
     const countRunning = tasks.filter(t => !t.endtime || t.status === "RUNNING").length;
     const countError = tasks.filter(t => t.status && t.status !== "OK" && t.status !== "RUNNING").length;
 
-    c.innerHTML = `<div class="page-head"><div><h1>${ico("clock")} Proxmox Cluster Tasks</h1><p>Real-time log of hypervisor background jobs, VM cloning, backups, restores, and power tasks.</p></div><div style="display:flex;gap:8px"><button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh Tasks</button></div></div><div class="grid stats" style="margin-bottom:20px"><div class="stat"><div class="stat-top">Total Tasks Logged <span class="stat-icon">${ico("clock")}</span></div><div class="stat-value">${tasks.length}</div></div><div class="stat"><div class="stat-top">Running Jobs <span class="stat-icon" style="color:var(--blue)">${ico("zap")}</span></div><div class="stat-value" style="color:var(--blue)">${countRunning}</div></div><div class="stat"><div class="stat-top">Successful (OK) <span class="stat-icon" style="color:var(--green)">${ico("check")}</span></div><div class="stat-value" style="color:var(--green)">${countOk}</div></div><div class="stat"><div class="stat-top">Errors / Warnings <span class="stat-icon" style="color:var(--red)">${ico("alert")}</span></div><div class="stat-value" style="color:${countError > 0 ? 'var(--red)' : 'var(--muted)'}">${countError}</div></div></div><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px"><div style="display:flex;align-items:center;gap:10px;flex:1;min-width:260px"><input type="text" id="taskSearchInput" value="${esc(state.taskSearchQuery)}" placeholder="Filter tasks by UPID, type, node, or user…" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 14px;color:#fff;font-size:13px;width:100%"></div><div id="taskFilterChips" style="display:flex;gap:6px;flex-wrap:wrap"><button class="preset-chip ${state.taskFilterType === 'all' ? 'active' : ''}" data-task-filter="all">All (${tasks.length})</button><button class="preset-chip ${state.taskFilterType === 'running' ? 'active' : ''}" data-task-filter="running">${ico("zap", "sm")} Running (${countRunning})</button><button class="preset-chip ${state.taskFilterType === 'vzdump' ? 'active' : ''}" data-task-filter="vzdump">${ico("backup", "sm")} Backups</button><button class="preset-chip ${state.taskFilterType === 'clone' ? 'active' : ''}" data-task-filter="clone">${ico("clone", "sm")} Clones</button><button class="preset-chip ${state.taskFilterType === 'error' ? 'active' : ''}" data-task-filter="error">${ico("alert", "sm")} Errors</button></div></div><div class="panel table-wrap" id="tasksTableContainer">${renderTasksTable(filterTasks(tasks))}</div>`;
+    c.innerHTML = `<div class="page-head"><div><h1>${ico("clock")} Proxmox Cluster Tasks</h1><p>Real-time log of hypervisor background jobs, VM cloning, backups, restores, and power tasks.</p></div><div style="display:flex;gap:8px"><button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh Tasks</button></div></div><div class="grid stats" style="margin-bottom:20px"><div class="stat"><div class="stat-top">Total Tasks Logged <span class="stat-icon">${ico("clock")}</span></div><div class="stat-value">${tasks.length}</div></div><div class="stat"><div class="stat-top">Running Jobs <span class="stat-icon" style="color:var(--blue)">${ico("zap")}</span></div><div class="stat-value" style="color:var(--blue)">${countRunning}</div></div><div class="stat"><div class="stat-top">Successful (OK) <span class="stat-icon" style="color:var(--green)">${ico("check")}</span></div><div class="stat-value" style="color:var(--green)">${countOk}</div></div><div class="stat"><div class="stat-top">Errors / Warnings <span class="stat-icon" style="color:var(--red)">${ico("alert")}</span></div><div class="stat-value" style="color:${countError > 0 ? 'var(--red)' : 'var(--muted)'}">${countError}</div></div></div><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px"><div style="display:flex;align-items:center;gap:10px;flex:1;min-width:180px"><input type="text" id="taskSearchInput" value="${esc(state.taskSearchQuery)}" placeholder="Filter tasks (UPID, type, node)…" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 14px;color:#fff;font-size:13px;width:100%"></div><div id="taskFilterChips" style="display:flex;gap:6px;flex-wrap:wrap"><button class="preset-chip ${state.taskFilterType === 'all' ? 'active' : ''}" data-task-filter="all">All (${tasks.length})</button><button class="preset-chip ${state.taskFilterType === 'running' ? 'active' : ''}" data-task-filter="running">${ico("zap", "sm")} Running (${countRunning})</button><button class="preset-chip ${state.taskFilterType === 'vzdump' ? 'active' : ''}" data-task-filter="vzdump">${ico("backup", "sm")} Backups</button><button class="preset-chip ${state.taskFilterType === 'clone' ? 'active' : ''}" data-task-filter="clone">${ico("clone", "sm")} Clones</button><button class="preset-chip ${state.taskFilterType === 'error' ? 'active' : ''}" data-task-filter="error">${ico("alert", "sm")} Errors</button></div></div><div class="panel table-wrap" id="tasksTableContainer">${renderTasksTable(filterTasks(tasks))}</div>`;
 
     setupTaskFilterEvents(tasks);
   } catch (err) {
@@ -7233,7 +7381,7 @@ function editUserModal(id) {
 }
 
 function userModal() {
-  showModal(`<div class="modal-head"><h3>Create user</h3><button class="close" data-close>×</button></div><form id="createUser"><div class="field"><label>Username</label><input name="username" required minlength="3" maxlength="32" placeholder="e.g. john_doe"></div><div class="field"><label>Email address</label><input name="email" type="email" placeholder="john@example.com" required></div><div class="field"><label style="display:flex;justify-content:space-between"><span>Temporary password (12+ characters)</span><a href="javascript:void(0)" id="genCreateUserPassBtn" style="color:var(--accent);font-size:11px;font-weight:600">${ico("dice", "sm")} Generate Strong</a></label><div style="position:relative"><input name="password" id="createUserPassInput" type="password" minlength="12" required placeholder="Minimum 12 characters" style="padding-right:45px"><button type="button" class="btn ghost toggle-pwd-btn" data-target="createUserPassInput" style="position:absolute;right:4px;top:50%;transform:translateY(-50%);padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show/Hide Password">${ico("eye", "sm")}</button></div></div><div class="field"><label>Role</label><select name="role"><option value="user">Standard User</option><option value="admin">Administrator</option></select></div><button class="btn primary" style="width:100%;margin-top:10px">Create account</button></form>`);
+  showModal(`<div class="modal-head"><h3>Create user</h3><button class="close" data-close>×</button></div><form id="createUser"><div class="field"><label>Username</label><input name="username" required minlength="3" maxlength="32" placeholder="e.g. john_doe"></div><div class="field"><label>Email address</label><input name="email" type="email" placeholder="john@example.com" required></div><div class="field"><label style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span>Temporary password (12+ chars)</span><button type="button" class="btn ghost small" id="genCreateUserPassBtn" style="padding:2px 8px;font-size:11px;color:var(--accent)">${ico("dice", "sm")} Generate Strong</button></label><div style="position:relative"><input name="password" id="createUserPassInput" type="password" minlength="12" required placeholder="Minimum 12 characters" style="padding-right:45px"><button type="button" class="btn ghost toggle-pwd-btn" data-target="createUserPassInput" style="position:absolute;right:4px;top:50%;transform:translateY(-50%);padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show/Hide Password">${ico("eye", "sm")}</button></div></div><div class="field"><label>Role</label><select name="role"><option value="user">Standard User</option><option value="admin">Administrator</option></select></div><div style="display:flex;justify-content:flex-end;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line)"><button type="button" class="btn ghost" data-close>Cancel</button><button type="submit" class="btn primary">Create account</button></div></form>`);
   
   const genUserBtn = $("#genCreateUserPassBtn");
   const userPassInp = $("#createUserPassInput");
@@ -7761,9 +7909,9 @@ function renderCreateVpsForm(c, d) {
         ${isQemu ? `
           <div style="margin-bottom:16px">
             <label style="display:block;font-size:12px;color:#aaa;margin-bottom:8px">Provisioning Source:</label>
-            <div style="display:flex;gap:10px">
-              <button type="button" id="btnSourceTemplate" class="btn ${isTemplate ? 'primary' : 'ghost'}" style="flex:1;padding:11px;font-size:13px">${ico("box", "sm")} OS Template (Cloud-Init Clone)</button>
-              <button type="button" id="btnSourceIso" class="btn ${isIso ? 'primary' : 'ghost'}" style="flex:1;padding:11px;font-size:13px">${ico("disc", "sm")} Bootable ISO Installer</button>
+            <div style="display:flex;gap:10px;flex-wrap:wrap">
+              <button type="button" id="btnSourceTemplate" class="btn ${isTemplate ? 'primary' : 'ghost'}" style="flex:1 1 200px;padding:11px;font-size:13px;white-space:normal;text-align:center">${ico("box", "sm")} OS Template (Cloud-Init Clone)</button>
+              <button type="button" id="btnSourceIso" class="btn ${isIso ? 'primary' : 'ghost'}" style="flex:1 1 200px;padding:11px;font-size:13px;white-space:normal;text-align:center">${ico("disc", "sm")} Bootable ISO Installer</button>
             </div>
           </div>
         ` : ''}
@@ -8068,11 +8216,11 @@ function renderCreateVpsForm(c, d) {
 
         <div style="margin:14px 0 8px">
           <label style="display:block;font-size:12px;color:#aaa;margin-bottom:8px">IPv4 Address Assignment:</label>
-          <div style="display:flex;gap:10px">
-            <button type="button" id="btnIp4Dhcp" class="btn ${state.createVpsState.ip4Type === 'dhcp' ? 'primary' : 'ghost'}" style="flex:1;padding:9px;font-size:12px">
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <button type="button" id="btnIp4Dhcp" class="btn ${state.createVpsState.ip4Type === 'dhcp' ? 'primary' : 'ghost'}" style="flex:1 1 180px;padding:9px;font-size:12px;white-space:normal;text-align:center">
               ${ico("statusDot", "sm")} DHCP (Automatic)
             </button>
-            <button type="button" id="btnIp4Static" class="btn ${state.createVpsState.ip4Type === 'static' ? 'primary' : 'ghost'}" style="flex:1;padding:9px;font-size:12px">
+            <button type="button" id="btnIp4Static" class="btn ${state.createVpsState.ip4Type === 'static' ? 'primary' : 'ghost'}" style="flex:1 1 180px;padding:9px;font-size:12px;white-space:normal;text-align:center">
               ${ico("statusDot", "sm")} Static IPv4 (CIDR / Gateway)
             </button>
           </div>
@@ -8664,68 +8812,21 @@ function renderTemplatesList(c, templates) {
     );
   }
 
-  c.innerHTML = `
-    <div class="page-head">
-      <div>
-        <h1>${ico("layers")} VM Templates Management</h1>
-        <p>Create, configure, and manage standardized LXC and QEMU virtual machine configurations with real-time Proxmox resources and dedicated IP pools.</p>
-      </div>
-      <div style="display:flex;gap:8px">
-        <button class="btn primary" data-action="create-template">${ico("plus")} Create Template</button>
-        <button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button>
-      </div>
-    </div>
-
-    <div class="grid stats" style="margin-bottom:20px">
-      <div class="stat">
-        <div class="stat-top">Total Templates <span class="stat-icon" style="color:var(--accent)">${ico("layers")}</span></div>
-        <div class="stat-value">${templates.length}</div>
-        <div class="small muted" style="margin-top:4px">Standard configurations</div>
-      </div>
-      <div class="stat">
-        <div class="stat-top">LXC Containers <span class="stat-icon" style="color:var(--blue)">${ico("lxc")}</span></div>
-        <div class="stat-value">${lxcCount}</div>
-        <div class="small muted" style="margin-top:4px">Linux OS containers</div>
-      </div>
-      <div class="stat">
-        <div class="stat-top">QEMU Virtual Machines <span class="stat-icon" style="color:var(--purple)">${ico("kvm")}</span></div>
-        <div class="stat-value">${qemuCount}</div>
-        <div class="small muted" style="margin-top:4px">Full KVM virtualization</div>
-      </div>
-      <div class="stat">
-        <div class="stat-top">Dedicated IP Pools <span class="stat-icon" style="color:var(--green)">${ico("network")}</span></div>
-        <div class="stat-value" style="font-size:22px;display:flex;gap:10px;align-items:baseline">
-          <span style="color:#4ade80">${availIps} <span class="small" style="font-size:12px;color:var(--muted)">Avail</span></span>
-          <span style="color:#fbbf24">${usedIps} <span class="small" style="font-size:12px;color:var(--muted)">Used</span></span>
+  const renderGridMarkup = (list, searchStr) => {
+    if (list.length === 0) {
+      return `
+        <div class="panel">
+          <div class="empty">
+            ${searchStr ? `No templates matched your search "<b>${esc(searchStr)}</b>".` : 'No VM templates configured in this category.'}
+            <br><br>
+            <button class="btn primary" data-action="create-template">${ico("plus")} Create New Template</button>
+          </div>
         </div>
-        <div class="small muted" style="margin-top:4px">${totalIps} total pooled IPs</div>
-      </div>
-    </div>
-
-    <!-- Search & Filter Bar -->
-    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px">
-      <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:260px">
-        <input type="text" id="templateSearchInput" value="${esc(state.templateSearchQuery || '')}" placeholder="Search templates by name, OS, node, or IP..." style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 14px;color:#fff;font-size:13px;width:100%">
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="preset-chip ${filterType === 'all' ? 'active' : ''}" data-tmpl-filter="all">All (${templates.length})</button>
-        <button class="preset-chip ${filterType === 'lxc' ? 'active' : ''}" data-tmpl-filter="lxc">${ico("lxc", "sm")} LXC Containers (${lxcCount})</button>
-        <button class="preset-chip ${filterType === 'qemu' ? 'active' : ''}" data-tmpl-filter="qemu">${ico("kvm", "sm")} QEMU Virtual Machines (${qemuCount})</button>
-      </div>
-    </div>
-
-    <!-- Templates Grid -->
-    ${filtered.length === 0 ? `
-      <div class="panel">
-        <div class="empty">
-          ${search ? `No templates matched your search "<b>${esc(search)}</b>".` : 'No VM templates configured in this category.'}
-          <br><br>
-          <button class="btn primary" data-action="create-template">${ico("plus")} Create New Template</button>
-        </div>
-      </div>
-    ` : `
+      `;
+    }
+    return `
       <div class="grid server-grid">
-        ${filtered.map(t => {
+        ${list.map(t => {
           const isLxc = t.type === "lxc";
           const typeBadge = isLxc
             ? `<span class="tag" style="background:rgba(56,189,248,0.12);color:#38bdf8;border:1px solid rgba(56,189,248,0.28)">${ico("lxc", "sm")} LXC Container</span>`
@@ -8812,16 +8913,84 @@ function renderTemplatesList(c, templates) {
           `;
         }).join("")}
       </div>
-    `}
+    `;
+  };
+
+  c.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>${ico("layers")} VM Templates Management</h1>
+        <p>Create, configure, and manage standardized LXC and QEMU virtual machine configurations with real-time Proxmox resources and dedicated IP pools.</p>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button class="btn primary" data-action="create-template">${ico("plus")} Create Template</button>
+        <button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button>
+      </div>
+    </div>
+
+    <div class="grid stats" style="margin-bottom:20px">
+      <div class="stat">
+        <div class="stat-top">Total Templates <span class="stat-icon" style="color:var(--accent)">${ico("layers")}</span></div>
+        <div class="stat-value">${templates.length}</div>
+        <div class="small muted" style="margin-top:4px">Standard configurations</div>
+      </div>
+      <div class="stat">
+        <div class="stat-top">LXC Containers <span class="stat-icon" style="color:var(--blue)">${ico("lxc")}</span></div>
+        <div class="stat-value">${lxcCount}</div>
+        <div class="small muted" style="margin-top:4px">Linux OS containers</div>
+      </div>
+      <div class="stat">
+        <div class="stat-top">QEMU Virtual Machines <span class="stat-icon" style="color:var(--purple)">${ico("kvm")}</span></div>
+        <div class="stat-value">${qemuCount}</div>
+        <div class="small muted" style="margin-top:4px">Full KVM virtualization</div>
+      </div>
+      <div class="stat">
+        <div class="stat-top">Dedicated IP Pools <span class="stat-icon" style="color:var(--green)">${ico("network")}</span></div>
+        <div class="stat-value" style="font-size:22px;display:flex;gap:10px;align-items:baseline">
+          <span style="color:#4ade80">${availIps} <span class="small" style="font-size:12px;color:var(--muted)">Avail</span></span>
+          <span style="color:#fbbf24">${usedIps} <span class="small" style="font-size:12px;color:var(--muted)">Used</span></span>
+        </div>
+        <div class="small muted" style="margin-top:4px">${totalIps} total pooled IPs</div>
+      </div>
+    </div>
+
+    <!-- Search & Filter Bar -->
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px">
+      <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:180px">
+        <input type="text" id="templateSearchInput" value="${esc(state.templateSearchQuery || '')}" placeholder="Search templates (name, OS, node)…" style="background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 14px;color:#fff;font-size:13px;width:100%">
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap" id="templateFilterChips">
+        <button class="preset-chip ${filterType === 'all' ? 'active' : ''}" data-tmpl-filter="all">All (${templates.length})</button>
+        <button class="preset-chip ${filterType === 'lxc' ? 'active' : ''}" data-tmpl-filter="lxc">${ico("lxc", "sm")} LXC Containers (${lxcCount})</button>
+        <button class="preset-chip ${filterType === 'qemu' ? 'active' : ''}" data-tmpl-filter="qemu">${ico("kvm", "sm")} QEMU Virtual Machines (${qemuCount})</button>
+      </div>
+    </div>
+
+    <!-- Templates Grid -->
+    <div id="templatesGridContainer">${renderGridMarkup(filtered, search)}</div>
   `;
 
   const searchInput = $("#templateSearchInput");
   if (searchInput) {
     searchInput.oninput = () => {
       state.templateSearchQuery = searchInput.value;
-      renderTemplatesList(c, templates);
-      const newInp = $("#templateSearchInput");
-      if (newInp) { newInp.focus(); newInp.selectionStart = newInp.selectionEnd = newInp.value.length; }
+      const gridWrap = $("#templatesGridContainer");
+      if (!gridWrap) return;
+      const ft = state.templateFilterType || "all";
+      const q = (state.templateSearchQuery || "").toLowerCase().trim();
+      let list = templates;
+      if (ft === "lxc") list = list.filter(t => t.type === "lxc");
+      else if (ft === "qemu") list = list.filter(t => t.type === "qemu");
+      if (q) {
+        list = list.filter(t =>
+          (t.name || "").toLowerCase().includes(q) ||
+          (t.description || "").toLowerCase().includes(q) ||
+          (t.template_source || "").toLowerCase().includes(q) ||
+          (t.node_name || "").toLowerCase().includes(q) ||
+          (t.next_ip || "").toLowerCase().includes(q)
+        );
+      }
+      gridWrap.innerHTML = renderGridMarkup(list, q);
     };
   }
 
@@ -8838,34 +9007,60 @@ async function templateModal(templateId = null, initialTab = "specs") {
   let ips = [];
   let stats = { total: 0, available: 0, used: 0 };
 
-  if (templateId) {
-    showModal(`
-      <div style="padding:48px 24px;text-align:center">
-        <div style="width:48px;height:48px;border-radius:10px;background:var(--panel2);border:1px solid var(--line-strong);color:#ffffff;display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px">
-          ${ico("refresh", "spin lg")}
+  showModal(`
+    <div class="modal-head"><h3>${templateId ? 'Edit VM Template' : 'Create VM Template'}</h3><button type="button" class="close" data-close>×</button></div>
+    <div style="padding:40px 24px;text-align:center">
+      <div style="width:48px;height:48px;border-radius:10px;background:var(--panel2);border:1px solid var(--line-strong);color:#ffffff;display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px">
+        ${ico("refresh", "spin lg")}
+      </div>
+      <h3 style="margin:0 0 6px;color:#fff;font-size:17px;font-weight:700">Loading Template Options…</h3>
+      <p class="muted small" style="margin:0">Fetching live nodes, storage pools, and OS templates from Proxmox VE…</p>
+    </div>
+  `);
+
+  try {
+    if (templateId) {
+      const detail = await api(`/admin/templates/${templateId}`);
+      template = detail.template;
+      ips = detail.ips || [];
+      stats = detail.stats || { total: ips.length, available: ips.filter(x => x.status === "available").length, used: ips.filter(x => x.status === "used").length };
+    }
+
+    var activeTab = initialTab || "specs";
+    var currentType = template ? template.type : "lxc";
+    var requestedNodeId = template ? template.node_id : (state.selectedTemplateNodeId || null);
+    var currentOsMode = template ? (template.os_mode || (template.template_source === "custom" ? "custom" : "fixed")) : "fixed";
+
+    var opts = await api(requestedNodeId ? `/admin/templates/options?nodeId=${requestedNodeId}` : "/admin/templates/options");
+    if (!opts.nodes || !opts.nodes.length) {
+      showModal(`
+        <div class="modal-head"><h3>No Enabled Proxmox Nodes</h3><button type="button" class="close" data-close>×</button></div>
+        <div style="padding:20px 4px;text-align:center">
+          <div style="color:var(--yellow);margin-bottom:10px">${ico("alert", "xl")}</div>
+          <p class="muted" style="line-height:1.5;margin-bottom:18px">Add and enable at least one Proxmox VE node before creating a VM template.</p>
+          <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+            <button type="button" class="btn ghost" data-close>Cancel</button>
+            <button type="button" class="btn primary" id="tmplGoNodesBtn">${ico("nodes", "sm")} Go to Proxmox Nodes</button>
+          </div>
         </div>
-        <h3 style="margin:0 0 6px;color:#fff;font-size:17px;font-weight:700">Loading Template Specifications…</h3>
-        <p class="muted small" style="margin:0">Fetching configuration from Proxmox VE…</p>
+      `);
+      const goBtn = $("#tmplGoNodesBtn");
+      if (goBtn) goBtn.onclick = () => { closeModal(); state.page = "nodes"; renderPage(); };
+      return;
+    }
+    var currentNodeId = (requestedNodeId && opts.nodes.some(n => Number(n.id) === Number(requestedNodeId)))
+      ? Number(requestedNodeId)
+      : Number(opts.nodes[0].id);
+    state.selectedTemplateNodeId = currentNodeId;
+  } catch (err) {
+    showModal(`
+      <div class="modal-head"><h3>Unable to Load Template Options</h3><button type="button" class="close" data-close>×</button></div>
+      <div style="padding:16px 4px;text-align:center">
+        <p style="color:#fca5a5;margin-bottom:18px">${esc(err.message || "Failed to fetch options.")}</p>
+        <button type="button" class="btn ghost" data-close>Close</button>
       </div>
     `);
-    const detail = await api(`/admin/templates/${templateId}`);
-    template = detail.template;
-    ips = detail.ips || [];
-    stats = detail.stats || { total: ips.length, available: ips.filter(x => x.status === "available").length, used: ips.filter(x => x.status === "used").length };
-  }
-
-  let activeTab = initialTab || "specs";
-  let currentType = template ? template.type : "lxc";
-  let currentNodeId = template ? template.node_id : (state.selectedTemplateNodeId || 2);
-  let currentOsMode = template ? (template.os_mode || (template.template_source === "custom" ? "custom" : "fixed")) : "fixed";
-
-  // Fetch real Proxmox options for the selected node
-  let opts = await api(`/admin/templates/options?nodeId=${currentNodeId}`);
-  if (!opts.nodes || !opts.nodes.length) {
-    opts.nodes = [{ id: currentNodeId, name: "Proxmox Node", host: "localhost" }];
-  }
-  if (!currentNodeId && opts.nodes[0]) {
-    currentNodeId = opts.nodes[0].id;
+    return toast(err.message || "Failed to load template options.", "error");
   }
 
   function renderModalContent() {
@@ -10221,7 +10416,7 @@ async function assignPage(c) {
   const [u, n, d] = await Promise.all([api("/admin/users"), api("/admin/nodes"), api("/dashboard")]);
   state.servers = d.servers || [];
   const assigned = d.servers || [];
-  c.innerHTML = `<div class="page-head"><div><h1>Assign VPS</h1><p>Link or unlink existing Proxmox VM / LXC instances with panel users.</p></div><div style="display:flex;gap:8px"><button class="btn primary" data-action="assign">${ico("plus")} Assign Existing VPS</button><button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button></div></div><div class="grid two-col" style="margin-bottom:20px"><div class="panel" style="margin-bottom:0"><div class="panel-title"><h3>${ico("link")} Link Proxmox VM to User</h3></div><p class="muted" style="margin-bottom:14px;font-size:13px;line-height:1.5">Select a Proxmox cluster node, scan or input an existing VMID, and bind it to an active user account in the panel. The panel verifies that the VM/container exists before saving.</p><button class="btn primary small" data-action="assign">${ico("plus")} Assign Existing VPS to User</button></div><div class="panel" style="margin-bottom:0"><div class="panel-title"><h3>${ico("lightbulb")} Unassigning / Removing Policy</h3></div><p class="muted" style="font-size:13px;line-height:1.5">Removing a VPS assignment only unlinks the ownership record in this panel. The virtual machine or container in <b>Proxmox VE is NEVER deleted or stopped</b>. You can safely unassign and re-assign at any time.</p></div></div><div class="panel"><div class="panel-title"><div><h3>Currently Assigned Virtual Servers</h3><p class="muted small" style="margin:2px 0 0">${assigned.length} server${assigned.length === 1 ? '' : 's'} currently linked to panel users</p></div></div><div class="table-wrap"><table><thead><tr><th>VMID</th><th>SERVER NAME</th><th>TYPE</th><th>PROXMOX NODE</th><th>ASSIGNED USER (OWNER)</th><th>ACTIONS</th></tr></thead><tbody>${assigned.length ? assigned.map(s => `<tr><td><b style="font-family:'Space Grotesk',monospace;color:#ffffff">${s.vmid}</b></td><td><b>${esc(s.name)}</b></td><td><span class="tag" style="border-color:${s.type === 'qemu' ? 'var(--line-strong)' : 'rgba(56,189,248,0.3)'}">${esc(s.type.toUpperCase())}</span></td><td>${esc(s.pve_node || s.node_name)}</td><td><span class="badge" style="background:rgba(34,197,94,0.08);color:#86efac;border:1px solid rgba(34,197,94,0.2)">${ico("user", "sm")} ${esc(s.username || ('user #' + s.user_id))}</span></td><td><div style="display:flex;gap:6px;align-items:center"><button class="btn small primary" data-action="server" data-id="${s.id}">Manage ${ico("arrowRight", "sm")}</button><button class="btn small" data-action="edit-vps" data-id="${s.id}">${ico("edit", "sm")} Edit</button><button class="btn small danger" data-action="unassign" data-id="${s.id}" data-name="${esc(s.name)}" data-vmid="${s.vmid}">${ico("ban", "sm")} Remove Assignment</button><button class="btn small danger" data-action="delete-vps" data-id="${s.id}" data-name="${esc(s.name)}" data-vmid="${s.vmid}" data-node="${esc(s.pve_node || s.node_name)}" data-type="${esc(s.type)}" title="Destroy & Purge VM from Proxmox VE">${ico("trash", "sm")} Delete</button></div></td></tr>`).join("") : `<tr><td colspan="6" class="empty">No VPS assignments currently found in the panel. <br><button class="btn primary small" data-action="assign" style="margin-top:10px">${ico("plus")} Assign a VPS</button></td></tr>`}</tbody></table></div></div>`;
+  c.innerHTML = `<div class="page-head"><div><h1>Assign VPS</h1><p>Link or unlink existing Proxmox VM / LXC instances with panel users.</p></div><div style="display:flex;gap:8px"><button class="btn primary" data-action="assign">${ico("plus")} Assign Existing VPS</button><button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button></div></div><div class="grid two-col" style="margin-bottom:20px"><div class="panel" style="margin-bottom:0"><div class="panel-title"><h3>${ico("link")} Link Proxmox VM to User</h3></div><p class="muted" style="margin-bottom:14px;font-size:13px;line-height:1.5">Select a Proxmox cluster node, scan or input an existing VMID, and bind it to an active user account in the panel. The panel verifies that the VM/container exists before saving.</p><button class="btn primary small" data-action="assign">${ico("plus")} Assign Existing VPS to User</button></div><div class="panel" style="margin-bottom:0"><div class="panel-title"><h3>${ico("lightbulb")} Unassigning / Removing Policy</h3></div><p class="muted" style="font-size:13px;line-height:1.5">Removing a VPS assignment only unlinks the ownership record in this panel. The virtual machine or container in <b>Proxmox VE is NEVER deleted or stopped</b>. You can safely unassign and re-assign at any time.</p></div></div><div class="panel"><div class="panel-title"><div><h3>Currently Assigned Virtual Servers</h3><p class="muted small" style="margin:2px 0 0">${assigned.length} server${assigned.length === 1 ? '' : 's'} currently linked to panel users</p></div></div>${assigned.length ? `<div class="table-wrap"><table><thead><tr><th>VMID</th><th>SERVER NAME</th><th>TYPE</th><th>PROXMOX NODE</th><th>ASSIGNED USER (OWNER)</th><th>ACTIONS</th></tr></thead><tbody>${assigned.map(s => `<tr><td><b style="font-family:'Space Grotesk',monospace;color:#ffffff">${s.vmid}</b></td><td><b>${esc(s.name)}</b></td><td><span class="tag" style="border-color:${s.type === 'qemu' ? 'var(--line-strong)' : 'rgba(56,189,248,0.3)'}">${esc(s.type.toUpperCase())}</span></td><td>${esc(s.pve_node || s.node_name)}</td><td><span class="badge" style="background:rgba(34,197,94,0.08);color:#86efac;border:1px solid rgba(34,197,94,0.2)">${ico("user", "sm")} ${esc(s.username || ('user #' + s.user_id))}</span></td><td><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button class="btn small primary" data-action="server" data-id="${s.id}">Manage ${ico("arrowRight", "sm")}</button><button class="btn small" data-action="edit-vps" data-id="${s.id}">${ico("edit", "sm")} Edit</button><button class="btn small danger" data-action="unassign" data-id="${s.id}" data-name="${esc(s.name)}" data-vmid="${s.vmid}">${ico("ban", "sm")} Remove Assignment</button><button class="btn small danger" data-action="delete-vps" data-id="${s.id}" data-name="${esc(s.name)}" data-vmid="${s.vmid}" data-node="${esc(s.pve_node || s.node_name)}" data-type="${esc(s.type)}" title="Destroy & Purge VM from Proxmox VE">${ico("trash", "sm")} Delete</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">No VPS assignments currently found in the panel. <br><button class="btn primary small" data-action="assign" style="margin-top:10px">${ico("plus")} Assign a VPS</button></div>`}</div>`;
   window._atyroUsers = u.users;
   window._atyroNodes = n.nodes;
 }
@@ -10229,7 +10424,8 @@ async function assignPage(c) {
 async function assignModal() {
   try {
     showModal(`
-      <div style="padding:48px 24px;text-align:center">
+      <div class="modal-head"><h3>Assign Existing VPS</h3><button type="button" class="close" data-close>×</button></div>
+      <div style="padding:36px 24px;text-align:center">
         <div style="width:48px;height:48px;border-radius:10px;background:var(--panel2);border:1px solid var(--line-strong);color:#ffffff;display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px">
           ${ico("refresh", "spin lg")}
         </div>
@@ -10238,9 +10434,21 @@ async function assignModal() {
       </div>
     `);
     const [u, n] = await Promise.all([api("/admin/users"), api("/admin/nodes")]);
-    const enabledNodes = n.nodes.filter(x => x.enabled);
+    const enabledNodes = (n.nodes || []).filter(x => x.enabled);
     if (!enabledNodes.length) {
-      toast("No enabled Proxmox nodes found. Please add or enable a node first.", "error");
+      showModal(`
+        <div class="modal-head"><h3>No Enabled Proxmox Nodes</h3><button type="button" class="close" data-close>×</button></div>
+        <div style="padding:18px 4px;text-align:center">
+          <div style="color:var(--yellow);margin-bottom:10px">${ico("alert", "xl")}</div>
+          <p class="muted" style="line-height:1.5;margin-bottom:18px">No enabled Proxmox nodes found. Please add or enable a node before assigning a VPS.</p>
+          <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+            <button type="button" class="btn ghost" data-close>Cancel</button>
+            <button type="button" class="btn primary" id="assignGoNodesBtn">${ico("nodes", "sm")} Go to Proxmox Nodes</button>
+          </div>
+        </div>
+      `);
+      const goBtn = $("#assignGoNodesBtn");
+      if (goBtn) goBtn.onclick = () => { closeModal(); state.page = "nodes"; renderPage(); };
       return;
     }
     showModal(`<div class="modal-head"><h3>Assign existing VPS</h3><button class="close" data-close>×</button></div><form id="assignForm"><div class="field"><label>Panel user</label><select name="userId" required>${u.users.filter(x => x.active).map(x => `<option value="${x.id}">${esc(x.username)} (${esc(x.email)})</option>`).join("")}</select></div><div class="field"><label>Proxmox node</label><select name="nodeId" id="assignNodeSelect" required>${enabledNodes.map(x => `<option value="${x.id}">${esc(x.name)} · ${esc(x.host)}</option>`).join("")}</select></div><div id="discoveredVmsWrap" class="small muted" style="margin-bottom:12px"></div><div class="form-grid"><div class="field"><label>VMID</label><input name="vmid" id="assignVmid" type="number" min="100" required></div><div class="field"><label>Type</label><select name="type" id="assignType"><option value="qemu">KVM / QEMU</option><option value="lxc">LXC</option></select></div></div><div class="field"><label>Display name</label><input name="name" id="assignName" required></div><button class="btn primary" style="width:100%;margin-top:10px">Verify and assign</button></form>`);
@@ -10540,17 +10748,13 @@ async function apiKeysPage(c) {
       </div>
     ` : `
       <div class="panel table-wrap">
-        <table>
+        <table class="table-compact" id="apiKeysTable">
           <thead>
             <tr>
-              <th>KEY NAME & SECRET TOKEN</th>
-              <th>OWNER</th>
-              <th>SCOPES</th>
-              <th>IP WHITELIST</th>
-              <th>RATE LIMIT</th>
-              <th>REQUESTS</th>
-              <th>EXPIRES</th>
-              <th>STATUS</th>
+              <th>KEY NAME & TOKEN</th>
+              <th>OWNER & SCOPES</th>
+              <th>LIMITS & USAGE</th>
+              <th>STATUS & EXPIRY</th>
               <th>ACTIONS</th>
             </tr>
           </thead>
@@ -10562,63 +10766,49 @@ async function apiKeysPage(c) {
               return `
                 <tr>
                   <td>
-                    <div style="font-weight:700;color:#fff;margin-bottom:6px;max-width:240px;overflow-wrap:anywhere;word-break:break-word">${esc(k.name)}</div>
-                    <div class="api-key-box" style="display:inline-flex;align-items:center;gap:6px;background:#09090b;border:1px solid var(--line-strong);padding:3px 8px;border-radius:var(--radius-sm)">
-                      <input type="password" readonly class="table-key-input" value="${esc(fullKey)}" style="background:transparent;border:none;outline:none;font-family:'Space Grotesk',monospace;font-size:11.5px;color:#ffffff;width:145px;padding:0;letter-spacing:1px;cursor:pointer" title="Click to select full key" onclick="this.select()">
+                    <div style="font-weight:700;color:#fff;margin-bottom:6px;max-width:220px;overflow-wrap:anywhere;word-break:break-word">${esc(k.name)}</div>
+                    <div class="api-key-box" style="display:inline-flex;align-items:center;gap:6px;background:#09090b;border:1px solid var(--line-strong);padding:3px 8px;border-radius:var(--radius-sm);max-width:100%">
+                      <input type="password" readonly class="table-key-input" value="${esc(fullKey)}" style="background:transparent;border:none;outline:none;font-family:'Space Grotesk',monospace;font-size:11.5px;color:#ffffff;width:115px;padding:0;letter-spacing:1px;cursor:pointer" title="Click to select full key" onclick="this.select()">
                       <button type="button" class="btn ghost small btn-toggle-table-key" style="padding:2px 5px;height:22px;border:none;background:transparent;color:var(--text-dim)" title="Show/Hide API Key">${ico("eye", "sm")}</button>
                       <button type="button" class="btn primary small" style="padding:3px 8px;height:24px;font-size:11px;font-weight:600;display:inline-flex;align-items:center;gap:4px" data-copy="${esc(fullKey)}" data-copy-msg="Full API Key copied to clipboard!" title="Copy Full API Key">${ico("copy", "sm")} Copy</button>
                     </div>
                   </td>
                   <td>
-                    <b>${esc(k.user_name)}</b>
-                    <div class="small muted">Admin ID #${k.user_id}</div>
+                    <div style="margin-bottom:4px"><b>${esc(k.user_name)}</b> <span class="small muted">#${k.user_id}</span></div>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
+                      ${k.scopes === "*" ? `
+                        <span class="badge" style="background:rgba(34,197,94,0.1);color:var(--green);border-color:rgba(34,197,94,0.3);font-size:10.5px;padding:2px 7px">${ico("sparkles", "sm")} Full Access</span>
+                      ` : `
+                        <span class="tag" title="${esc(k.scopes)}" style="background:rgba(255,255,255,0.07);color:#ffffff;border-color:var(--line-strong);font-size:10.5px">${esc(k.scopes.length > 22 ? k.scopes.slice(0, 19) + "..." : k.scopes)}</span>
+                      `}
+                      ${!k.allowed_ips || k.allowed_ips === "*" ? `
+                        <span class="muted small" style="font-size:10.5px">${ico("globe", "sm")} Any IP</span>
+                      ` : `
+                        <span class="badge" style="background:rgba(56,189,248,0.1);color:#38bdf8;border-color:rgba(56,189,248,0.3);font-size:10.5px;padding:2px 7px" title="${esc(k.allowed_ips)}">
+                          ${ico("shield", "sm")} ${ipCount} IP${ipCount === 1 ? "" : "s"}
+                        </span>
+                      `}
+                    </div>
                   </td>
                   <td>
-                    ${k.scopes === "*" ? `
-                      <span class="badge" style="background:rgba(34,197,94,0.1);color:var(--green);border-color:rgba(34,197,94,0.3)">${ico("sparkles", "sm")} Full Access (A-Z)</span>
-                    ` : `
-                      <span class="tag" title="${esc(k.scopes)}" style="background:rgba(255,255,255,0.07);color:#ffffff;border-color:var(--line-strong)">${esc(k.scopes.length > 25 ? k.scopes.slice(0, 22) + "..." : k.scopes)}</span>
-                    `}
+                    <div style="font-family:'Space Grotesk',monospace;font-size:12px;color:#e2e8f0">${k.rate_limit} req/min</div>
+                    <div class="small muted" title="${k.last_used_at ? 'Last used from ' + esc(k.last_used_ip || 'unknown') : 'Never used'}">
+                      <b>${(k.request_count || 0).toLocaleString()}</b> reqs · ${k.last_used_at ? formatTimeAgo(k.last_used_at) : 'Unused'}
+                    </div>
                   </td>
                   <td>
-                    ${!k.allowed_ips || k.allowed_ips === "*" ? `
-                      <span class="muted small" style="display:inline-flex;align-items:center;gap:4px">
-                        ${ico("globe", "sm")} Any IP (0.0.0.0/0)
-                      </span>
-                    ` : `
-                      <span class="badge" style="background:rgba(56,189,248,0.1);color:#38bdf8;border-color:rgba(56,189,248,0.3)" title="${esc(k.allowed_ips)}">
-                        ${ico("shield", "sm")} ${ipCount} ${ipCount === 1 ? "IP" : "IPs / Subnets"}
-                      </span>
-                    `}
-                  </td>
-                  <td>
-                    <span style="font-family:'Space Grotesk',monospace;font-size:12px;color:#e2e8f0">${k.rate_limit} req/min</span>
-                  </td>
-                  <td>
-                    <b style="font-family:'Space Grotesk',monospace">${(k.request_count || 0).toLocaleString()}</b>
-                    ${k.last_used_at ? `
-                      <div class="small muted" title="Last used from ${esc(k.last_used_ip || 'unknown')}">${formatTimeAgo(k.last_used_at)}</div>
-                    ` : `
-                      <div class="small muted">Never used</div>
-                    `}
-                  </td>
-                  <td>
-                    ${!k.expires_at ? `
-                      <span class="muted small">Never</span>
-                    ` : isExpired ? `
-                      <span class="badge" style="background:rgba(239,68,68,0.1);color:var(--red);border-color:rgba(239,68,68,0.3)">Expired</span>
-                    ` : `
-                      <span style="font-size:11.5px;color:#cbd5e1" title="${esc(k.expires_at)}">${esc(k.expires_at.split(' ')[0])}</span>
-                    `}
-                  </td>
-                  <td>
-                    ${isExpired ? `
-                      <span class="badge" style="background:rgba(239,68,68,0.1);color:var(--red);border-color:rgba(239,68,68,0.3)">${ico("alert", "sm")} Expired</span>
-                    ` : k.active ? `
-                      <span class="badge" style="background:rgba(34,197,94,0.1);color:var(--green);border-color:rgba(34,197,94,0.3)">${ico("statusDot", "sm")} Active</span>
-                    ` : `
-                      <span class="badge" style="background:rgba(239,68,68,0.1);color:var(--red);border-color:rgba(239,68,68,0.3)">${ico("ban", "sm")} Disabled</span>
-                    `}
+                    <div style="margin-bottom:4px">
+                      ${isExpired ? `
+                        <span class="badge" style="background:rgba(239,68,68,0.1);color:var(--red);border-color:rgba(239,68,68,0.3)">${ico("alert", "sm")} Expired</span>
+                      ` : k.active ? `
+                        <span class="badge" style="background:rgba(34,197,94,0.1);color:var(--green);border-color:rgba(34,197,94,0.3)">${ico("statusDot", "sm")} Active</span>
+                      ` : `
+                        <span class="badge" style="background:rgba(239,68,68,0.1);color:var(--red);border-color:rgba(239,68,68,0.3)">${ico("ban", "sm")} Disabled</span>
+                      `}
+                    </div>
+                    <div class="small muted" style="font-size:11px">
+                      ${!k.expires_at ? 'Never expires' : `Exp: ${esc(k.expires_at.split(' ')[0])}`}
+                    </div>
                   </td>
                   <td>
                     <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
@@ -10805,8 +10995,6 @@ function createApiKeyModal() {
   if (allRadio && customRadio) {
     allRadio.onchange = () => updateScopeMode(false);
     customRadio.onchange = () => updateScopeMode(true);
-    cardAll.onclick = (e) => { if (e.target !== allRadio) updateScopeMode(false); };
-    cardCustom.onclick = (e) => { if (e.target !== customRadio) updateScopeMode(true); };
   }
 
   // Scope checkboxes interaction
@@ -11155,8 +11343,6 @@ function editApiKeyModal(id) {
   if (editAllRadio && editCustomRadio) {
     editAllRadio.onchange = () => updateEditScopeMode(false);
     editCustomRadio.onchange = () => updateEditScopeMode(true);
-    editCardAll.onclick = (e) => { if (e.target !== editAllRadio) updateEditScopeMode(false); };
-    editCardCustom.onclick = (e) => { if (e.target !== editCustomRadio) updateEditScopeMode(true); };
   }
 
   function updateEditScopeCount() {
@@ -11214,7 +11400,7 @@ function editApiKeyModal(id) {
       if (!name) return toast("Name is required.", "error");
 
       let scopes = "*";
-      if (editCustom.checked) {
+      if (editCustomRadio && editCustomRadio.checked) {
         const checked = Array.from($$(".edit-scope-chk:checked")).map(el => el.value);
         if (checked.length === 0) return toast("Please select at least one scope.", "error");
         scopes = checked.join(",");
@@ -11588,7 +11774,7 @@ async function profilePage(c) {
             <label>Current Password</label>
             <div style="position:relative;display:flex;align-items:center">
               <input type="password" id="profile_current_password" placeholder="Enter your current password" autocomplete="current-password" style="padding-right:42px">
-              <button type="button" class="btn ghost toggle-pwd-btn" data-target="profile_current_password" style="position:absolute;right:4px;padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show/Hide Password">
+              <button type="button" class="btn ghost toggle-pwd-btn" data-target="profile_current_password" style="position:absolute;right:4px;padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show password" aria-label="Show password">
                 ${ico("eye", "sm")}
               </button>
             </div>
@@ -11604,7 +11790,7 @@ async function profilePage(c) {
             </label>
             <div style="position:relative;display:flex;align-items:center">
               <input type="password" id="profile_new_password" placeholder="Enter new strong password (min 6 characters)" autocomplete="new-password" style="padding-right:42px">
-              <button type="button" class="btn ghost toggle-pwd-btn" data-target="profile_new_password" style="position:absolute;right:4px;padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show/Hide Password">
+              <button type="button" class="btn ghost toggle-pwd-btn" data-target="profile_new_password" style="position:absolute;right:4px;padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show password" aria-label="Show password">
                 ${ico("eye", "sm")}
               </button>
             </div>
@@ -11615,7 +11801,7 @@ async function profilePage(c) {
             <label>Confirm New Password</label>
             <div style="position:relative;display:flex;align-items:center">
               <input type="password" id="profile_confirm_password" placeholder="Confirm your new password" autocomplete="new-password" style="padding-right:42px">
-              <button type="button" class="btn ghost toggle-pwd-btn" data-target="profile_confirm_password" style="position:absolute;right:4px;padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show/Hide Password">
+              <button type="button" class="btn ghost toggle-pwd-btn" data-target="profile_confirm_password" style="position:absolute;right:4px;padding:6px 8px;border:none;background:transparent;color:var(--muted)" title="Show password" aria-label="Show password">
                 ${ico("eye", "sm")}
               </button>
             </div>
@@ -11915,17 +12101,16 @@ function initProfileControllers() {
       for (let i = 0; i < 16; i++) {
         pwd += chars[randArr[i] % chars.length];
       }
+      const newTogBtn = $(".toggle-pwd-btn[data-target='profile_new_password']");
+      const confTogBtn = $(".toggle-pwd-btn[data-target='profile_confirm_password']");
       if (inpNewPwd) {
         inpNewPwd.value = pwd;
-        inpNewPwd.type = "text";
+        revealPasswordInput(inpNewPwd, newTogBtn);
       }
       if (inpConfirmPwd) {
         inpConfirmPwd.value = pwd;
-        inpConfirmPwd.type = "text";
+        revealPasswordInput(inpConfirmPwd, confTogBtn);
       }
-      $$(".toggle-pwd-btn[data-target='profile_new_password'], .toggle-pwd-btn[data-target='profile_confirm_password']").forEach(b => {
-        b.innerHTML = ico("eyeOff", "sm");
-      });
       toast("Generated strong random password!", "info");
     };
   }
@@ -12552,7 +12737,7 @@ async function settingsPage(c) {
 
           <div class="field">
             <label>Platform Tagline / Slogan</label>
-            <input type="text" id="setting_site_description" name="site_description" value="${esc(siteDesc)}" placeholder="e.g. High-Performance Cloud & VPS Infrastructure Management" maxlength="150">
+            <input type="text" id="setting_site_description" name="site_description" value="${esc(siteDesc)}" placeholder="Cloud & VPS Infrastructure Management" maxlength="150">
             <span class="small muted">Shown on the login screen and platform introductory cards.</span>
           </div>
         </div>
@@ -12582,10 +12767,10 @@ async function settingsPage(c) {
         </div>
 
         <div style="background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:20px;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap">
-          <div style="max-width:560px">
-            <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+          <div style="max-width:100%;min-width:0;flex:1 1 260px">
+            <div style="display:flex;align-items:center;gap:8px 10px;margin-bottom:6px;flex-wrap:wrap">
               <span style="font-weight:700;font-size:15px;color:#fff">Registration Status:</span>
-              <span id="regStatusBadge" class="badge" style="font-size:12px;font-weight:700;padding:4px 10px;background:${allowRegistration ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)'};color:${allowRegistration ? 'var(--green)' : 'var(--red)'};border:1px solid ${allowRegistration ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}">
+              <span id="regStatusBadge" class="badge" style="font-size:12px;font-weight:700;padding:4px 10px;white-space:normal;background:${allowRegistration ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)'};color:${allowRegistration ? 'var(--green)' : 'var(--red)'};border:1px solid ${allowRegistration ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}">
                 ${allowRegistration ? `${ico("statusDot", "sm")} Enabled (Open to Public)` : `${ico("ban", "sm")} Disabled (Invite Only)`}
               </span>
             </div>
@@ -12596,11 +12781,11 @@ async function settingsPage(c) {
             </p>
           </div>
 
-          <div style="display:flex;align-items:center;gap:10px">
-            <button type="button" class="btn ${allowRegistration ? 'ghost' : 'danger'}" id="btnDisableReg" style="padding:10px 18px;font-weight:600">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;max-width:100%">
+            <button type="button" class="btn ${allowRegistration ? 'ghost' : 'danger'}" id="btnDisableReg" style="padding:10px 16px;font-weight:600;max-width:100%">
               ${ico("ban", "sm")} Disable Registration
             </button>
-            <button type="button" class="btn ${allowRegistration ? 'primary' : 'ghost'}" id="btnEnableReg" style="padding:10px 18px;font-weight:600">
+            <button type="button" class="btn ${allowRegistration ? 'primary' : 'ghost'}" id="btnEnableReg" style="padding:10px 16px;font-weight:600;max-width:100%">
               ${ico("check", "sm")} Enable Registration
             </button>
             <input type="hidden" name="allow_registration" id="setting_allow_registration" value="${allowRegistration ? '1' : '0'}">
@@ -12706,30 +12891,43 @@ async function settingsPage(c) {
                 <div class="browser-tab-icon">
                   <img src="${esc(siteFav)}" id="mockFaviconImg" alt="fav" onerror="this.src='/favicon.ico'">
                 </div>
-                <div class="browser-tab-title" id="mockTabTitleText">${esc(siteName)} — Cloud & VPS Management Panel</div>
+                <div class="browser-tab-title" id="mockTabTitleText">${esc(siteName)} — VPS Control Panel</div>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- CARD 4: SEO METADATA & OPENGRAPH SOCIAL SHARE -->
+      <!-- CARD 4: SEO, AEO & AGO DISCOVERY (GOOGLE + GEMINI + CHATGPT) -->
       <div class="settings-card">
         <div class="settings-card-header">
           <div class="settings-card-icon seo">${ico("globe", "lg")}</div>
           <div class="settings-card-title">
-            <h3>SEO & OpenGraph Social Share</h3>
-            <p>Search engine rankings, social cards, and rich link previews for Discord, Twitter/X, and messaging apps</p>
+            <h3>SEO, AEO & AGO Optimization</h3>
+            <p>Search ranking (Google/Bing), Answer Engines (AI Overviews), and Generative AI indexing (Gemini, ChatGPT, Perplexity)</p>
           </div>
         </div>
 
         <div class="field">
           <div style="display:flex;justify-content:space-between;align-items:center">
-            <label style="margin:0">SEO Meta Description</label>
+            <label style="margin:0">SEO / AI Meta Description</label>
             <span id="seoCharCount" style="font-family:'Space Grotesk',monospace;font-size:11.5px;color:var(--muted)">${seoDesc.length} / 160</span>
           </div>
-          <textarea id="setting_seo_description" name="seo_description" rows="3" placeholder="Enter high-ranking SEO meta description..." maxlength="300" style="margin-top:6px">${esc(seoDesc)}</textarea>
-          <span class="small muted">Google typically displays the first 150-160 characters. Keep it compelling and descriptive.</span>
+          <textarea id="setting_seo_description" name="seo_description" rows="3" placeholder="Enter high-ranking SEO & AI search description..." maxlength="300" style="margin-top:6px">${esc(seoDesc)}</textarea>
+          <span class="small muted">Google displays ~150-160 chars; AI engines (Gemini/ChatGPT/Perplexity) index full description + JSON-LD + <code>/llms.txt</code> using your brand name as <b>${esc(siteName)} — VPS Control Panel</b>.</span>
+        </div>
+
+        <div style="background:#09090b;border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px 14px;margin-bottom:14px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <span style="font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#fff">${ico("sparkles", "sm")} Active SEO / AEO / AGO Feeds</span>
+            <span class="tag" style="background:rgba(34,197,94,0.12);color:#4ade80;border-color:rgba(34,197,94,0.3);font-size:10.5px">${ico("check", "sm")} Schema.org JSON-LD + FAQ Active</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:11.5px">
+            <a href="/robots.txt" target="_blank" rel="noopener" class="preset-chip" style="text-decoration:none">/robots.txt</a>
+            <a href="/sitemap.xml" target="_blank" rel="noopener" class="preset-chip" style="text-decoration:none">/sitemap.xml</a>
+            <a href="/llms.txt" target="_blank" rel="noopener" class="preset-chip" style="text-decoration:none">/llms.txt (AI Index)</a>
+            <a href="/llms-full.txt" target="_blank" rel="noopener" class="preset-chip" style="text-decoration:none">/llms-full.txt (AEO FAQ)</a>
+          </div>
         </div>
 
         <div class="image-field-wrap" style="margin-top:6px">
@@ -12745,7 +12943,7 @@ async function settingsPage(c) {
           <div id="mode_og_url">
             <div class="field" style="margin:0">
               <input type="text" id="setting_og_image_url" name="og_image_url" value="${esc(ogImg)}" placeholder="https://example.com/banner.png or /uploads/...">
-              <span class="small muted">Direct image link for Twitter, Discord, WhatsApp & Facebook card previews (1200x630px recommended).</span>
+              <span class="small muted">Direct image link for Google Discover, Twitter/X, Discord, WhatsApp & AI cards (1200x630px recommended).</span>
             </div>
           </div>
 
@@ -12761,7 +12959,7 @@ async function settingsPage(c) {
 
           <!-- Live Social Card Mockup -->
           <div style="margin-top:12px">
-            <label style="font-size:11.5px;color:var(--muted);font-weight:700;letter-spacing:0.04em;text-transform:uppercase;display:block;margin-bottom:6px">Live Social Card Preview (Twitter / Discord / WhatsApp)</label>
+            <label style="font-size:11.5px;color:var(--muted);font-weight:700;letter-spacing:0.04em;text-transform:uppercase;display:block;margin-bottom:6px">Live Google / Social / AI Search Card Preview</label>
             <div class="social-card-preview" id="mockSocialPreviewCard">
               <div class="social-card-image-box" id="mockSocialBox">
                 ${ogImg 
@@ -12770,7 +12968,7 @@ async function settingsPage(c) {
               </div>
               <div class="social-card-body">
                 <div class="social-card-site" id="mockSocialDomain">${esc(window.location.host || 'your-platform.com')}</div>
-                <div class="social-card-title" id="mockSocialTitleText">${esc(siteName)} — Cloud & VPS Management Panel</div>
+                <div class="social-card-title" id="mockSocialTitleText">${esc(siteName)} — VPS Control Panel</div>
                 <div class="social-card-desc" id="mockSocialDescText">${esc(seoDesc || siteDesc)}</div>
               </div>
             </div>
@@ -13025,11 +13223,11 @@ function initSettingsControllers() {
     const tabFav = $("#mockFaviconImg");
     if (tabFav) tabFav.src = fav;
     const tabTitle = $("#mockTabTitleText");
-    if (tabTitle) tabTitle.textContent = `${name} — Cloud & VPS Management Panel`;
+    if (tabTitle) tabTitle.textContent = `${name} — VPS Control Panel`;
 
     // 4. Social card preview
     const socialTitle = $("#mockSocialTitleText");
-    if (socialTitle) socialTitle.textContent = `${name} — Cloud & VPS Management Panel`;
+    if (socialTitle) socialTitle.textContent = `${name} — VPS Control Panel`;
     const socialDesc = $("#mockSocialDescText");
     if (socialDesc) socialDesc.textContent = seo;
     const socialBox = $("#mockSocialBox");
@@ -13201,6 +13399,14 @@ function initSettingsControllers() {
   };
   syncBgPreview();
 
+  const filterPresetChips = (mode) => {
+    $$("#bgPresetsWrap .preset-bg-chip").forEach(chip => {
+      const match = (mode === "image" || mode === "video") ? (chip.dataset.type === mode) : false;
+      chip.style.display = match ? "inline-flex" : "none";
+    });
+  };
+  filterPresetChips(state.settingsCustomBgType || "none");
+
   // Background Mode Selector Tabs
   $$("#bgTypeSelector .bg-type-btn").forEach(btn => {
     btn.onclick = () => {
@@ -13208,10 +13414,12 @@ function initSettingsControllers() {
       btn.classList.add("active");
       const mode = btn.dataset.bg;
       state.settingsCustomBgType = mode;
+      filterPresetChips(mode);
 
       if (mode === "none") {
         if (bgUrlContainer) bgUrlContainer.style.display = "none";
         if (clearBgBtn) clearBgBtn.style.display = "none";
+        applySiteBackground("none", "", 55, 0);
       } else {
         if (bgUrlContainer) bgUrlContainer.style.display = "block";
         if (inpSiteBgUrl && inpSiteBgUrl.value.trim()) {

@@ -875,8 +875,9 @@ app.use((req, res, next) => {
   const isApiRoute = normalized.startsWith("/api/");
   const isFavicon = normalized === "/favicon.ico";
   const isRootOrHtml = normalized === "/" || normalized === "/index.html";
+  const isPublicSeoAsset = ["/robots.txt", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/.well-known/ai-plugin.json"].includes(normalized);
 
-  if (!isXtermAsset && !isAllowedUpload && !isApiRoute && !isFavicon && !isRootOrHtml) {
+  if (!isXtermAsset && !isAllowedUpload && !isApiRoute && !isFavicon && !isRootOrHtml && !isPublicSeoAsset) {
     if (forbiddenExtRegex.test(normalized) || forbiddenNamesRegex.test(normalized) || normalized.startsWith("/.")) {
       if (typeof audit === "function") {
         try { audit(req.session?.user?.id || null, "security.sensitive_file_blocked", `Blocked request to sensitive file/dir: ${req.path}`, req); } catch {}
@@ -1993,20 +1994,22 @@ app.get("/api/settings", (req, res) => {
 
 app.get("/api/health", (req, res) => res.json({ ok: true, name: "Atyro VPS Panel API" }));
 
-const SETUP_LOCK_FILE = path.resolve("./data/.setup_completed");
+const SETUP_LOCK_FILE = path.join(path.dirname(DB_PATH), ".setup_completed");
 
 function isSetupLocked() {
-  if (fs.existsSync(SETUP_LOCK_FILE)) return true;
   try {
     const adminCount = db.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin'").get().count;
     if (adminCount > 0) {
       try {
-        fs.writeFileSync(SETUP_LOCK_FILE, JSON.stringify({ completed_at: new Date().toISOString(), locked: true }));
+        if (!fs.existsSync(SETUP_LOCK_FILE)) {
+          fs.writeFileSync(SETUP_LOCK_FILE, JSON.stringify({ completed_at: new Date().toISOString(), locked: true }));
+        }
       } catch {}
       return true;
     }
+    return false;
   } catch {}
-  return false;
+  return fs.existsSync(SETUP_LOCK_FILE);
 }
 
 function saveAdminAccount(username, email, passwordHash) {
@@ -3745,8 +3748,8 @@ app.post("/api/servers/:id/backups/restore", requireAuth, async (req, res, next)
   } catch (e) { next(e); }
 });
 
-async function waitForPveTask(node, pveNode, upid, maxWaitSec = 90) {
-  if (!upid || typeof upid !== "string" || !upid.startsWith("UPID:")) return;
+async function waitForPveTask(node, pveNode, upid, maxWaitSec = 90, throwOnTimeout = false) {
+  if (!upid || typeof upid !== "string" || !upid.startsWith("UPID:")) return null;
   const encUpid = encodeURIComponent(upid);
   const start = Date.now();
   while ((Date.now() - start) < maxWaitSec * 1000) {
@@ -3767,6 +3770,10 @@ async function waitForPveTask(node, pveNode, upid, maxWaitSec = 90) {
       if (err.message && err.message.includes("Proxmox task failed")) throw err;
     }
   }
+  if (throwOnTimeout) {
+    throw new Error(`Proxmox task ${upid} timed out after ${maxWaitSec}s and may still be holding a lock.`);
+  }
+  return null;
 }
 
 /**
@@ -4041,6 +4048,364 @@ app.get("/api/servers/:id/reinstall/options", requireAuth, async (req, res, next
   } catch (e) { next(e); }
 });
 
+/**
+ * Checks whether a Proxmox API error is transient due to VM/CT locking or busy state.
+ */
+function isPveLockOrBusyError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("can't lock") ||
+    msg.includes("is locked") ||
+    msg.includes("lock timeout") ||
+    msg.includes("got timeout") ||
+    msg.includes("try again") ||
+    msg.includes("ebusy") ||
+    msg.includes("temporarily unavailable") ||
+    msg.includes("too many requests") ||
+    msg.includes("(429)")
+  );
+}
+
+/**
+ * Retries a Proxmox operation on transient lock/busy errors with backoff.
+ */
+async function pveRetryOnLock(fn, maxAttempts = 5, baseDelayMs = 1500) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= maxAttempts || !isPveLockOrBusyError(err)) {
+        throw err;
+      }
+      await new Promise(r => setTimeout(r, baseDelayMs * attempt));
+    }
+  }
+  throw lastErr;
+}
+
+/**
+ * Parses a Proxmox disk string or size value (e.g. "local-lvm:vm-105-disk-0,size=50G", "8.5G", "32768M")
+ * into exact bytes, GiB, and a Proxmox-compatible resize target string.
+ */
+function parsePveSizeSpec(val) {
+  if (val == null) return null;
+  const raw = String(val).trim();
+  if (!raw) return null;
+
+  const embedded = raw.match(/(?:^|,)size=([0-9]+(?:\.[0-9]+)?)([GMKT]?)(?:,|$)/i);
+  const standalone = embedded ? null : raw.match(/^([0-9]+(?:\.[0-9]+)?)([GMKT]?)$/i);
+  const m = embedded || standalone;
+  if (!m) return null;
+
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+
+  const unit = (m[2] || (num >= 1048576 && !embedded ? "B" : "G")).toUpperCase();
+  const multipliers = {
+    B: 1,
+    K: 1024,
+    M: 1024 * 1024,
+    G: 1024 * 1024 * 1024,
+    T: 1024 * 1024 * 1024 * 1024
+  };
+  const bytes = Math.round(num * (multipliers[unit] || multipliers.G));
+  const gib = bytes / multipliers.G;
+
+  let resizeArg = "";
+  if (unit !== "B" && Number.isInteger(num)) {
+    resizeArg = `${num}${unit}`;
+  } else {
+    const wholeMib = Math.ceil(bytes / multipliers.M);
+    resizeArg = wholeMib % 1024 === 0 ? `${wholeMib / 1024}G` : `${wholeMib}M`;
+  }
+
+  return { bytes, gib, resizeArg, unit };
+}
+
+/**
+ * Finds the primary data disk in a QEMU config object, skipping CD-ROM, Cloud-Init, and "none" entries.
+ */
+function findPrimaryDiskEntry(cfg) {
+  if (!cfg || typeof cfg !== "object") return null;
+  const candidateKeys = [];
+  for (let i = 0; i < 16; i++) {
+    candidateKeys.push(`scsi${i}`, `virtio${i}`, `sata${i}`, `ide${i}`);
+  }
+  for (const k of candidateKeys) {
+    const dStr = cfg[k];
+    if (dStr && typeof dStr === "string" && !dStr.includes("media=cdrom") && !dStr.includes("cloudinit") && !dStr.includes("none")) {
+      const storageMatch = dStr.match(/^([^:,]+):/);
+      const sizeSpec = parsePveSizeSpec(dStr);
+      return {
+        diskKey: k,
+        rawValue: dStr,
+        storage: storageMatch ? storageMatch[1] : null,
+        sizeSpec
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Checks whether any IDE/SCSI/SATA slot in a QEMU config already holds a Cloud-Init drive.
+ */
+function hasCloudInitDrive(cfg) {
+  if (!cfg || typeof cfg !== "object") return false;
+  const keys = [];
+  for (let i = 0; i < 4; i++) keys.push(`ide${i}`);
+  for (let i = 0; i < 16; i++) keys.push(`scsi${i}`);
+  for (let i = 0; i < 6; i++) keys.push(`sata${i}`);
+  return keys.some(k => typeof cfg[k] === "string" && cfg[k].includes("cloudinit"));
+}
+
+/**
+ * Sanitizes or constructs a valid QEMU net0 config string (never emitting LXC keys like name= or ip=).
+ */
+function sanitizeQemuNet0(net0Str, tmpl = null) {
+  const model = tmpl?.net_model || tmpl?.tmpl_net_model || "virtio";
+  const bridge = tmpl?.bridge || tmpl?.tmpl_bridge || "vmbr0";
+  const buildFallback = () => {
+    let s = `${model},bridge=${bridge}`;
+    if (tmpl?.vlan || tmpl?.tmpl_vlan) s += `,tag=${tmpl.vlan || tmpl.tmpl_vlan}`;
+    if (tmpl?.firewall || tmpl?.tmpl_firewall) s += `,firewall=1`;
+    if (tmpl?.rate_limit || tmpl?.tmpl_rate_limit) s += `,rate=${tmpl.rate_limit || tmpl.tmpl_rate_limit}`;
+    return s;
+  };
+
+  if (!net0Str || typeof net0Str !== "string") return buildFallback();
+
+  // Strip LXC-only fields if any ever leaked into net0
+  const invalidPrefixes = ["name=", "ip=", "gw=", "ip6=", "gw6=", "type="];
+  const parts = net0Str.split(",").map(p => p.trim()).filter(Boolean);
+  const cleaned = parts.filter(p => !invalidPrefixes.some(pre => p.toLowerCase().startsWith(pre)));
+  if (cleaned.length === 0 || !cleaned.some(p => p.toLowerCase().startsWith("bridge="))) {
+    return buildFallback();
+  }
+  // Ensure first token looks like a NIC model (virtio, e1000, vmxnet3, rtl8139, etc.)
+  const first = cleaned[0];
+  if (!/^(virtio|e1000e?|vmxnet3|rtl8139|ne2k_pci)(=[0-9a-f:]+)?$/i.test(first)) {
+    return buildFallback();
+  }
+  return cleaned.join(",");
+}
+
+/**
+ * Sanitizes or constructs a valid LXC net0 config string, restoring static IP from template_ips if missing.
+ */
+function sanitizeLxcNet0(net0Str, assignedIpRow = null, tmpl = null) {
+  if (net0Str && typeof net0Str === "string") {
+    const cleaned = net0Str.split(",").map(p => p.trim()).filter(p => p && !p.toLowerCase().startsWith("type="));
+    if (cleaned.length > 0 && cleaned.some(p => p.startsWith("bridge="))) {
+      return cleaned.join(",");
+    }
+  }
+  const bridge = tmpl?.bridge || assignedIpRow?.tmpl_bridge || "vmbr0";
+  const name = tmpl?.netif_name || "eth0";
+  let net = `name=${name},bridge=${bridge}`;
+  if (tmpl?.vlan || assignedIpRow?.tmpl_vlan) net += `,tag=${tmpl?.vlan || assignedIpRow?.tmpl_vlan}`;
+  if (tmpl?.firewall || assignedIpRow?.tmpl_firewall) net += `,firewall=1`;
+  if (assignedIpRow?.ip_address) {
+    const cidr = assignedIpRow.cidr || tmpl?.cidr || "24";
+    net += `,ip=${assignedIpRow.ip_address}/${cidr}`;
+    if (assignedIpRow.gateway) net += `,gw=${assignedIpRow.gateway}`;
+  } else {
+    net += ",ip=dhcp";
+  }
+  return net;
+}
+
+/**
+ * Resolves all hardware, disk, network, and Cloud-Init values to preserve across reinstall.
+ */
+function buildReinstallSpecSnapshot({ serverType, currentConfig = {}, panelTemplate = null, assignedIpRow = null }) {
+  const tmpl = panelTemplate || assignedIpRow || null;
+  const cores = Math.max(1, Number(currentConfig.cores || panelTemplate?.cores || assignedIpRow?.tmpl_cores || 1));
+  const sockets = Math.max(1, Number(currentConfig.sockets || panelTemplate?.sockets || assignedIpRow?.tmpl_sockets || 1));
+  const memory = Math.max(64, Number(currentConfig.memory || panelTemplate?.memory || assignedIpRow?.tmpl_memory || (serverType === "lxc" ? 1024 : 2048)));
+  const swap = Math.max(0, Number(currentConfig.swap ?? panelTemplate?.swap ?? assignedIpRow?.tmpl_swap ?? (serverType === "lxc" ? 512 : 0)));
+
+  let balloon = null;
+  if (currentConfig.balloon !== undefined && currentConfig.balloon !== "") {
+    balloon = Math.min(Math.max(0, Number(currentConfig.balloon)), memory);
+  } else if (panelTemplate?.balloon > 0 || assignedIpRow?.tmpl_balloon > 0) {
+    balloon = Math.min(Number(panelTemplate?.balloon || assignedIpRow?.tmpl_balloon), memory);
+  }
+
+  const cpu = currentConfig.cpu || panelTemplate?.cpu || assignedIpRow?.tmpl_cpu || "";
+  const numa = currentConfig.numa !== undefined ? (Number(currentConfig.numa) ? 1 : 0) : (panelTemplate?.numa || assignedIpRow?.tmpl_numa ? 1 : 0);
+  const vcpus = currentConfig.vcpus !== undefined && Number(currentConfig.vcpus) > 0 ? Number(currentConfig.vcpus) : null;
+  const agent = currentConfig.agent !== undefined ? currentConfig.agent : (panelTemplate?.qemu_agent ? 1 : null);
+  const onboot = currentConfig.onboot !== undefined ? (Number(currentConfig.onboot) ? 1 : 0) : (panelTemplate?.onboot !== undefined ? Number(panelTemplate.onboot) : 1);
+  const startup = currentConfig.startup || "";
+  const nameservers = currentConfig.nameserver || panelTemplate?.nameservers || assignedIpRow?.tmpl_nameservers || "";
+  const searchdomain = currentConfig.searchdomain || panelTemplate?.search_domain || assignedIpRow?.tmpl_search_domain || "";
+  const ciuser = currentConfig.ciuser || panelTemplate?.ci_user || "root";
+
+  let ipconfig0 = currentConfig.ipconfig0 || "";
+  if (!ipconfig0 && assignedIpRow?.ip_address) {
+    const cidr = assignedIpRow.cidr || panelTemplate?.cidr || "24";
+    ipconfig0 = `ip=${assignedIpRow.ip_address}/${cidr}`;
+    if (assignedIpRow.gateway) ipconfig0 += `,gw=${assignedIpRow.gateway}`;
+  }
+
+  const extraNics = {};
+  for (let idx = 1; idx <= 9; idx++) {
+    if (currentConfig[`net${idx}`]) {
+      extraNics[`net${idx}`] = serverType === "qemu"
+        ? sanitizeQemuNet0(currentConfig[`net${idx}`], tmpl)
+        : sanitizeLxcNet0(currentConfig[`net${idx}`], null, tmpl);
+    }
+    if (serverType === "qemu" && currentConfig[`ipconfig${idx}`]) {
+      extraNics[`ipconfig${idx}`] = currentConfig[`ipconfig${idx}`];
+    }
+  }
+
+  const net0 = serverType === "qemu"
+    ? sanitizeQemuNet0(currentConfig.net0, tmpl)
+    : sanitizeLxcNet0(currentConfig.net0, assignedIpRow, panelTemplate);
+
+  let targetStorage = null;
+  let originalDiskSizeSpec = null;
+  let diskOptions = [];
+  if (serverType === "qemu") {
+    const diskEntry = findPrimaryDiskEntry(currentConfig);
+    if (diskEntry) {
+      targetStorage = diskEntry.storage;
+      originalDiskSizeSpec = diskEntry.sizeSpec;
+      diskOptions = diskEntry.rawValue
+        .split(",")
+        .slice(1)
+        .map(p => p.trim())
+        .filter(p => p && !p.toLowerCase().startsWith("size="));
+    }
+    if (!targetStorage) targetStorage = panelTemplate?.storage || assignedIpRow?.tmpl_storage || null;
+    if (!originalDiskSizeSpec && (panelTemplate?.disk_size || assignedIpRow?.tmpl_disk_size)) {
+      const gb = Number(panelTemplate?.disk_size || assignedIpRow?.tmpl_disk_size);
+      if (gb > 0) originalDiskSizeSpec = parsePveSizeSpec(`${gb}G`);
+    }
+  } else {
+    if (currentConfig.rootfs) {
+      const match = String(currentConfig.rootfs).match(/^([^:,]+):/);
+      if (match) targetStorage = match[1];
+      originalDiskSizeSpec = parsePveSizeSpec(currentConfig.rootfs);
+      diskOptions = String(currentConfig.rootfs)
+        .split(",")
+        .slice(1)
+        .map(p => p.trim())
+        .filter(p => p && !p.toLowerCase().startsWith("size="));
+    }
+    if (!targetStorage) targetStorage = panelTemplate?.storage || assignedIpRow?.tmpl_storage || "local-lvm";
+    if (!originalDiskSizeSpec && (panelTemplate?.disk_size || assignedIpRow?.tmpl_disk_size)) {
+      const gb = Number(panelTemplate?.disk_size || assignedIpRow?.tmpl_disk_size);
+      if (gb > 0) originalDiskSizeSpec = parsePveSizeSpec(`${gb}G`);
+    }
+  }
+
+  // Preserve safe hardware/resource/metadata keys unchanged across reinstall
+  const preservedOptional = {};
+  const sharedKeys = ["cpulimit", "cpuunits", "protection", "tags", "description"];
+  const qemuOnlyKeys = ["shares", "hugepages", "hotplug", "tablet", "kvm", "acpi", "localtime", "rng0", "watchdog", "args"];
+  const lxcOnlyKeys = ["console", "tty", "cmode"];
+  const copyKeys = serverType === "qemu" ? [...sharedKeys, ...qemuOnlyKeys] : [...sharedKeys, ...lxcOnlyKeys];
+  for (const k of copyKeys) {
+    if (currentConfig[k] !== undefined && currentConfig[k] !== "") {
+      preservedOptional[k] = currentConfig[k];
+    }
+  }
+
+  return {
+    cores,
+    sockets,
+    memory,
+    swap,
+    balloon,
+    cpu,
+    numa,
+    vcpus,
+    agent,
+    onboot,
+    startup,
+    nameservers,
+    searchdomain,
+    ciuser,
+    existingQemuSshKeys: currentConfig.sshkeys || "",
+    existingLxcSshKeys: currentConfig["ssh-public-keys"] || "",
+    net0,
+    ipconfig0,
+    extraNics,
+    targetStorage,
+    originalDiskSizeSpec,
+    diskOptions,
+    preservedOptional
+  };
+}
+
+/**
+ * Applies hardware, network, and Cloud-Init settings after QEMU clone without silently dropping specs.
+ */
+async function applyQemuReinstallConfig({ node, pveNode, vmid, requiredConfig, optionalConfig, cloudinitStorage, pveFn, waitTaskFn }) {
+  const warnings = [];
+  const cfgPath = `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/config`;
+
+  const applyAndWait = async (payload) => {
+    const res = await pveRetryOnLock(() => pveFn(node, "POST", cfgPath, payload));
+    if (typeof res === "string" && res.startsWith("UPID:")) {
+      await waitTaskFn(node, pveNode, res, 60, true);
+    }
+    return res;
+  };
+
+  // Ensure Cloud-Init drive exists when IP or Cloud-Init credentials need to boot inside the guest
+  let clonedCfg = await pveRetryOnLock(() => pveFn(node, "GET", cfgPath));
+  if (!hasCloudInitDrive(clonedCfg) && (requiredConfig.ipconfig0 || requiredConfig.ciuser || requiredConfig.cipassword)) {
+    const fallbackSlots = ["ide2", "ide0", "ide1", "ide3", "sata1", "sata2", "sata3"];
+    const freeSlot = fallbackSlots.find(k => !clonedCfg?.[k]);
+    const ciStor = cloudinitStorage || findPrimaryDiskEntry(clonedCfg)?.storage || "local-lvm";
+    if (freeSlot) {
+      try {
+        await applyAndWait({ [freeSlot]: `${ciStor}:cloudinit` });
+      } catch (ciErr) {
+        warnings.push(`Could not attach Cloud-Init drive (${freeSlot}): ${ciErr.message}`);
+      }
+    }
+  }
+
+  // First try applying required + optional parameters together
+  const combined = { ...requiredConfig, ...optionalConfig };
+  let combinedApplied = false;
+  try {
+    await applyAndWait(combined);
+    combinedApplied = true;
+  } catch (err) {
+    // Only split if Proxmox rejected one of the parameters (not permission error); always guarantee required specs!
+    warnings.push(`Combined config fallback triggered: ${err.message}`);
+    await applyAndWait(requiredConfig);
+  }
+
+  if (!combinedApplied) {
+    for (const [key, val] of Object.entries(optionalConfig)) {
+      if (val === undefined || val === null || val === "") continue;
+      try {
+        await applyAndWait({ [key]: val });
+      } catch (optErr) {
+        warnings.push(`Optional config '${key}' skipped: ${optErr.message}`);
+      }
+    }
+  }
+
+  // Refresh Cloud-Init ISO image if supported
+  if (requiredConfig.ipconfig0 || requiredConfig.ciuser || requiredConfig.cipassword) {
+    try {
+      await pveRetryOnLock(() => pveFn(node, "PUT", `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/cloudinit`), 2, 1000);
+    } catch {}
+  }
+
+  return { clonedCfg, warnings };
+}
+
 app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
   try {
     const s = ownedServer(req, Number(req.params.id));
@@ -4054,7 +4419,7 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
       : s.name.replace(/[^a-zA-Z0-9.-]/g, "");
 
     const node = getNode(s.node_id);
-    const pveNode = await ensureServerPveNode(s, node);
+    let pveNode = await ensureServerPveNode(s, node);
 
     // STEP A: Resolve template source
     let rawTemplateId = String(req.body.templateId || "").trim();
@@ -4080,6 +4445,21 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
       }
     }
 
+    // Lookup assigned IP & originating template in SQLite as backup source of truth
+    const assignedIpRow = db.prepare(`
+      SELECT ti.*, vt.bridge as tmpl_bridge, vt.net_model as tmpl_net_model, vt.vlan as tmpl_vlan,
+             vt.firewall as tmpl_firewall, vt.rate_limit as tmpl_rate_limit,
+             vt.nameservers as tmpl_nameservers, vt.search_domain as tmpl_search_domain,
+             vt.storage as tmpl_storage, vt.cores as tmpl_cores, vt.sockets as tmpl_sockets,
+             vt.memory as tmpl_memory, vt.swap as tmpl_swap, vt.disk_size as tmpl_disk_size,
+             vt.balloon as tmpl_balloon, vt.cpu as tmpl_cpu, vt.numa as tmpl_numa,
+             vt.qemu_agent as tmpl_agent, vt.onboot as tmpl_onboot, vt.cidr as tmpl_cidr
+      FROM template_ips ti
+      LEFT JOIN vm_templates vt ON vt.id = ti.template_id
+      WHERE ti.server_id = ? AND ti.status = 'used'
+      ORDER BY ti.id DESC LIMIT 1
+    `).get(s.id);
+
     // STEP B: Capture current hardware and network config before touching the server
     let currentConfig = {};
     let vmExistsOnProxmox = true;
@@ -4088,26 +4468,41 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
     } catch (err) {
       const msg = String(err.message || "").toLowerCase();
       if (msg.includes("does not exist") || msg.includes("no such")) {
-        vmExistsOnProxmox = false;
-        console.warn(`[Reinstall Notice] Server #${s.id} (VMID ${s.vmid}) config not found on Proxmox node '${pveNode}'. Will deploy fresh.`);
+        // Verify across cluster resources in case the VM migrated to another cluster node
+        let relocatedNode = null;
+        try {
+          const allClusterVms = await pve(node, "GET", "/cluster/resources?type=vm");
+          const foundVm = Array.isArray(allClusterVms)
+            ? allClusterVms.find(v => Number(v.vmid) === Number(s.vmid) && v.type === s.type)
+            : null;
+          if (foundVm && foundVm.node) {
+            relocatedNode = foundVm.node;
+          }
+        } catch {}
+
+        if (relocatedNode && relocatedNode !== pveNode) {
+          pveNode = relocatedNode;
+          db.prepare("UPDATE servers SET pve_node=? WHERE id=?").run(relocatedNode, s.id);
+          currentConfig = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}/config`) || {};
+        } else {
+          vmExistsOnProxmox = false;
+          console.warn(`[Reinstall Notice] Server #${s.id} (VMID ${s.vmid}) config not found on Proxmox node '${pveNode}'. Will deploy fresh.`);
+        }
       } else {
-        console.warn("Could not read current config before reinstall:", err.message);
+        throw new Error(`Could not read current ${s.type.toUpperCase()} configuration before reinstalling: ${err.message}. Aborted safely to protect resources and IP config.`);
       }
     }
 
-    // Hardware specifications with fallback to panel template or defaults
-    const cores = Number(currentConfig.cores || panelTemplate?.cores || 1);
-    const sockets = Number(currentConfig.sockets || panelTemplate?.sockets || 1);
-    const memory = Number(currentConfig.memory || panelTemplate?.memory || (s.type === "lxc" ? 1024 : 2048));
-    const swap = Number(currentConfig.swap || panelTemplate?.swap || (s.type === "lxc" ? 512 : 0));
+    if (vmExistsOnProxmox && Object.keys(currentConfig).length === 0) {
+      throw new Error(`Received empty configuration for ${s.type.toUpperCase()} ${s.vmid} from Proxmox. Aborted safely to protect resources and IP config.`);
+    }
 
-    // Network configuration: preserve existing net0, MAC address, and IP configuration
-    let net0 = currentConfig.net0 || (panelTemplate?.bridge ? `name=eth0,bridge=${panelTemplate.bridge},ip=dhcp` : "name=eth0,bridge=vmbr0,ip=dhcp");
-    const ipconfig0 = currentConfig.ipconfig0 || "";
-    const nameservers = currentConfig.nameserver || panelTemplate?.nameservers || "";
-    const searchdomain = currentConfig.searchdomain || panelTemplate?.search_domain || "";
-    const onboot = currentConfig.onboot !== undefined ? currentConfig.onboot : 1;
-    const startup = currentConfig.startup || "";
+    const snapshot = buildReinstallSpecSnapshot({
+      serverType: s.type,
+      currentConfig,
+      panelTemplate,
+      assignedIpRow
+    });
 
     // STEP C: For LXC, verify and ensure template is available BEFORE stopping or deleting
     let verifiedLxcTemplate = null;
@@ -4117,13 +4512,17 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
 
     // STEP D: For QEMU, verify the source template VMID exists BEFORE stopping or deleting
     let qemuSourceVmid = null;
+    let qemuSourceNode = pveNode;
+    let templateStorageFallback = null;
     if (s.type === "qemu") {
       qemuSourceVmid = Number(resolvedTemplate);
       if (!Number.isInteger(qemuSourceVmid) || qemuSourceVmid < 100) {
         return res.status(400).json({ error: "Invalid QEMU template selected. Expected a template VMID >= 100." });
       }
       try {
-        await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/qemu/${qemuSourceVmid}/status/current`);
+        const tmplCfg = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/qemu/${qemuSourceVmid}/config`);
+        const tmplDisk = findPrimaryDiskEntry(tmplCfg);
+        if (tmplDisk?.storage) templateStorageFallback = tmplDisk.storage;
       } catch (tmplErr) {
         try {
           const allRes = await pve(node, "GET", "/cluster/resources?type=vm");
@@ -4131,6 +4530,12 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
           if (!foundTmpl) {
             throw new Error(`QEMU template VMID ${qemuSourceVmid} does not exist on cluster.`);
           }
+          qemuSourceNode = foundTmpl.node || pveNode;
+          try {
+            const tmplCfg = await pve(node, "GET", `/nodes/${encodeURIComponent(qemuSourceNode)}/qemu/${qemuSourceVmid}/config`);
+            const tmplDisk = findPrimaryDiskEntry(tmplCfg);
+            if (tmplDisk?.storage) templateStorageFallback = tmplDisk.storage;
+          } catch {}
         } catch {
           throw new Error(`Selected QEMU template VMID ${qemuSourceVmid} is unreachable: ${tmplErr.message}`);
         }
@@ -4142,21 +4547,17 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
       try {
         const stRes = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}/status/current`);
         if (stRes && stRes.status === "running") {
-          try {
-            const stopTask = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}/status/stop`);
-            await waitForPveTask(node, pveNode, stopTask, 35);
-          } catch (stopErr) {
-            console.warn("Stop task notice:", stopErr.message);
-          }
+          const stopTask = await pveRetryOnLock(() => pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}/status/stop`));
+          await waitForPveTask(node, pveNode, stopTask, 60, true);
         }
       } catch (err) {
-        console.warn("Status check notice:", err.message);
+        console.warn("Stop task notice:", err.message);
       }
 
       // STEP F: Delete previous VM/CT if exists
       try {
-        const delTask = await pve(node, "DELETE", `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}?purge=1`);
-        await waitForPveTask(node, pveNode, delTask, 45);
+        const delTask = await pveRetryOnLock(() => pve(node, "DELETE", `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}?purge=1`));
+        await waitForPveTask(node, pveNode, delTask, 90, true);
       } catch (err) {
         const msg = String(err.message || "").toLowerCase();
         if (msg.includes("does not exist") || msg.includes("no such")) {
@@ -4175,43 +4576,30 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
         }
       }
 
-      // Allow Proxmox cluster lock 2 seconds to fully clear after purge
-      await new Promise(r => setTimeout(r, 2000));
+      // Allow Proxmox cluster lock briefly to settle after purge
+      await new Promise(r => setTimeout(r, 1500));
     }
 
     // STEP G: Deploy Fresh Operating System
+    const warnings = [];
     if (s.type === "qemu") {
-      let targetStorage = "local-lvm";
-      let diskKey = "scsi0";
-      for (const k of ["scsi0", "sata0", "virtio0", "ide0"]) {
-        if (currentConfig[k]) {
-          diskKey = k;
-          const match = String(currentConfig[k]).match(/^([^:,]+):/);
-          if (match) targetStorage = match[1];
-          break;
-        }
-      }
-      if (!currentConfig[diskKey] && panelTemplate?.storage) {
-        targetStorage = panelTemplate.storage;
-      }
-
-      let originalDiskSize = null;
-      if (currentConfig[diskKey]) {
-        const sizeMatch = String(currentConfig[diskKey]).match(/size=([0-9]+[GMKT]?)/i);
-        if (sizeMatch) originalDiskSize = sizeMatch[1];
-      } else if (panelTemplate?.disk_size) {
-        originalDiskSize = `${panelTemplate.disk_size}G`;
-      }
+      const targetStorage = snapshot.targetStorage || templateStorageFallback || "local-lvm";
 
       // Clone template to same VMID
       try {
-        const cloneTask = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${qemuSourceVmid}/clone`, {
+        const clonePayload = {
           newid: s.vmid,
           name: hostname || s.name,
           full: 1,
           storage: targetStorage
-        });
-        await waitForPveTask(node, pveNode, cloneTask, 120);
+        };
+        if (qemuSourceNode !== pveNode) {
+          clonePayload.target = pveNode;
+        }
+        const cloneTask = await pveRetryOnLock(() =>
+          pve(node, "POST", `/nodes/${encodeURIComponent(qemuSourceNode)}/qemu/${qemuSourceVmid}/clone`, clonePayload)
+        );
+        await waitForPveTask(node, qemuSourceNode, cloneTask, 240, true);
       } catch (err) {
         if (String(err.message).includes("AllocateSpace")) {
           if (req.user.role === "admin") {
@@ -4226,115 +4614,156 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
         throw new Error(`Failed to clone template: ${err.message}`);
       }
 
-      // Small pause for config availability
-      await new Promise(r => setTimeout(r, 1500));
-
-      // Restore hardware resources, networking, and inject Cloud-Init credentials
-      const configUpdate = {
-        cores,
-        sockets,
-        memory,
-        net0,
-        ciuser: "root",
-        cipassword: password
+      // Restore hardware resources, networking, and inject Cloud-Init credentials reliably
+      const requiredConfig = {
+        cores: snapshot.cores,
+        sockets: snapshot.sockets,
+        memory: snapshot.memory,
+        net0: snapshot.net0,
+        ciuser: snapshot.ciuser || "root",
+        cipassword: password,
+        onboot: snapshot.onboot,
+        ...snapshot.extraNics
       };
-      if (ipconfig0) configUpdate.ipconfig0 = ipconfig0;
-      if (nameservers) configUpdate.nameserver = nameservers;
-      if (searchdomain) configUpdate.searchdomain = searchdomain;
-      if (sshKey) configUpdate.sshkeys = encodeURIComponent(sshKey);
-      if (onboot) configUpdate.onboot = 1;
-      if (startup) configUpdate.startup = startup;
+      if (snapshot.ipconfig0) requiredConfig.ipconfig0 = snapshot.ipconfig0;
 
-      try {
-        await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/config`, configUpdate);
-      } catch (cfgErr) {
-        console.warn("Post-reinstall config update notice:", cfgErr.message);
+      const optionalConfig = { ...snapshot.preservedOptional };
+      if (snapshot.cpu) optionalConfig.cpu = snapshot.cpu;
+      if (snapshot.balloon !== null) optionalConfig.balloon = snapshot.balloon;
+      if (snapshot.numa) optionalConfig.numa = snapshot.numa;
+      if (snapshot.vcpus) optionalConfig.vcpus = snapshot.vcpus;
+      if (snapshot.agent !== null && snapshot.agent !== "") optionalConfig.agent = snapshot.agent;
+      if (snapshot.nameservers) optionalConfig.nameserver = snapshot.nameservers;
+      if (snapshot.searchdomain) optionalConfig.searchdomain = snapshot.searchdomain;
+      if (sshKey) optionalConfig.sshkeys = encodeURIComponent(sshKey);
+      else if (snapshot.existingQemuSshKeys) optionalConfig.sshkeys = snapshot.existingQemuSshKeys;
+      if (snapshot.startup) optionalConfig.startup = snapshot.startup;
+
+      const cfgResult = await applyQemuReinstallConfig({
+        node,
+        pveNode,
+        vmid: s.vmid,
+        requiredConfig,
+        optionalConfig,
+        cloudinitStorage: targetStorage,
+        pveFn: pve,
+        waitTaskFn: waitForPveTask
+      });
+      if (cfgResult.warnings.length > 0) {
+        warnings.push(...cfgResult.warnings);
       }
 
-      // Resize disk to original provisioned size if needed
-      if (originalDiskSize) {
-        try {
-          const newCfg = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/config`);
-          let newDiskKey = "scsi0";
-          const candidateKeys = [];
-          for (let i = 0; i < 16; i++) {
-            candidateKeys.push(`scsi${i}`, `virtio${i}`, `sata${i}`, `ide${i}`);
+      // Preserve original primary disk options (cache, discard, ssd, iothread, bandwidth/IOPS limits)
+      if (snapshot.diskOptions.length > 0) {
+        const clonedPrimary = findPrimaryDiskEntry(cfgResult.clonedCfg);
+        if (clonedPrimary) {
+          const volPart = clonedPrimary.rawValue.split(",")[0];
+          const sizePart = clonedPrimary.rawValue.split(",").find(p => p.trim().toLowerCase().startsWith("size="));
+          const updatedParts = [volPart, ...snapshot.diskOptions];
+          if (sizePart) updatedParts.push(sizePart.trim());
+          try {
+            await pveRetryOnLock(() =>
+              pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/config`, {
+                [clonedPrimary.diskKey]: updatedParts.join(",")
+              })
+            );
+          } catch (diskOptErr) {
+            warnings.push(`Disk options (${clonedPrimary.diskKey}) skipped: ${diskOptErr.message}`);
           }
-          for (const k of candidateKeys) {
-            const dStr = newCfg[k] || "";
-            if (dStr && typeof dStr === "string" && !dStr.includes("media=cdrom") && !dStr.includes("cloudinit") && !dStr.includes("none")) {
-              newDiskKey = k;
-              break;
+        }
+      }
+
+      // Resize disk to original provisioned size when target size exceeds cloned template disk size
+      if (snapshot.originalDiskSizeSpec) {
+        const freshCfg = await pveRetryOnLock(() => pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/config`));
+        const clonedDisk = findPrimaryDiskEntry(freshCfg);
+        const targetDiskKey = clonedDisk?.diskKey || "scsi0";
+        const currentBytes = clonedDisk?.sizeSpec?.bytes || 0;
+        const targetBytes = snapshot.originalDiskSizeSpec.bytes;
+
+        if (targetBytes > currentBytes + (1024 * 1024)) {
+          try {
+            const resizeRes = await pveRetryOnLock(() =>
+              pve(node, "PUT", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/resize`, {
+                disk: targetDiskKey,
+                size: snapshot.originalDiskSizeSpec.resizeArg
+              })
+            );
+            if (typeof resizeRes === "string" && resizeRes.startsWith("UPID:")) {
+              await waitForPveTask(node, pveNode, resizeRes, 90, true);
+            }
+          } catch (resizeErr) {
+            const rMsg = String(resizeErr.message || "").toLowerCase();
+            if (!rMsg.includes("smaller") && !rMsg.includes("same size")) {
+              throw new Error(`Failed to resize disk to ${snapshot.originalDiskSizeSpec.resizeArg}: ${resizeErr.message}`);
             }
           }
-          const resizeRes = await pve(node, "PUT", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/resize`, {
-            disk: newDiskKey,
-            size: originalDiskSize
-          });
-          if (typeof resizeRes === "string" && resizeRes.startsWith("UPID")) {
-            await waitForPveTask(node, pveNode, resizeRes, 60);
-          }
-        } catch (resizeErr) {
-          console.warn("Disk resize notice on reinstall:", resizeErr.message);
         }
       }
 
       // Start the newly reinstalled VM
       try {
-        await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/status/start`);
+        const startRes = await pveRetryOnLock(() => pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${s.vmid}/status/start`));
+        if (typeof startRes === "string" && startRes.startsWith("UPID:")) {
+          await waitForPveTask(node, pveNode, startRes, 30, false);
+        }
       } catch (startErr) {
         console.warn("Start VM notice:", startErr.message);
+        warnings.push(`VM cloned and configured, but start returned a notice: ${startErr.message}`);
       }
 
     } else if (s.type === "lxc") {
-      let targetStorage = "local-lvm";
-      let rootfsSize = "8";
-      if (currentConfig.rootfs) {
-        const match = String(currentConfig.rootfs).match(/^([^:,]+):/);
-        if (match) targetStorage = match[1];
-        const sizeMatch = String(currentConfig.rootfs).match(/size=([0-9]+[GMKT]?)/i);
-        if (sizeMatch) rootfsSize = sizeMatch[1].replace(/G$/i, "");
-      } else if (panelTemplate?.storage) {
-        targetStorage = panelTemplate.storage;
-        if (panelTemplate.disk_size) rootfsSize = String(panelTemplate.disk_size);
-      }
-
-      // Clean net0 for LXC creation (remove type=veth if present)
-      let cleanNet0 = net0;
-      if (typeof cleanNet0 === "string" && cleanNet0.includes("type=")) {
-        cleanNet0 = cleanNet0.split(",").filter(p => !p.startsWith("type=")).join(",");
-      }
+      const targetStorage = snapshot.targetStorage || "local-lvm";
+      const rootfsSize = snapshot.originalDiskSizeSpec
+        ? String(Math.max(1, Math.ceil(snapshot.originalDiskSizeSpec.gib)))
+        : "8";
+      const rootfsSpec = snapshot.diskOptions.length > 0
+        ? `${targetStorage}:${rootfsSize},${snapshot.diskOptions.join(",")}`
+        : `${targetStorage}:${rootfsSize}`;
 
       // Create fresh container
       const createParams = {
+        ...snapshot.preservedOptional,
         vmid: s.vmid,
         ostemplate: verifiedLxcTemplate,
         hostname: hostname || s.name,
-        cores,
-        memory,
-        swap,
-        net0: cleanNet0,
-        rootfs: `${targetStorage}:${rootfsSize}`,
+        cores: snapshot.cores,
+        memory: snapshot.memory,
+        swap: snapshot.swap,
+        net0: snapshot.net0,
+        ...snapshot.extraNics,
+        rootfs: rootfsSpec,
         password,
-        unprivileged: 1
+        unprivileged: currentConfig.unprivileged !== undefined ? Number(currentConfig.unprivileged) : 1
       };
-      if (nameservers) createParams.nameserver = nameservers;
-      if (searchdomain) createParams.searchdomain = searchdomain;
-      if (sshKey) createParams["ssh-public-keys"] = sshKey;
-      if (onboot) createParams.onboot = 1;
-      if (startup) createParams.startup = startup;
+      if (snapshot.nameservers) createParams.nameserver = snapshot.nameservers;
+      if (snapshot.searchdomain) createParams.searchdomain = snapshot.searchdomain;
+      if (sshKey) createParams["ssh-public-keys"] = encodeURIComponent(sshKey);
+      else if (snapshot.existingLxcSshKeys) createParams["ssh-public-keys"] = snapshot.existingLxcSshKeys;
+      if (snapshot.onboot) createParams.onboot = 1;
+      if (snapshot.startup) createParams.startup = snapshot.startup;
       if (currentConfig.features) createParams.features = currentConfig.features;
 
       try {
-        const createTask = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc`, createParams);
-        await waitForPveTask(node, pveNode, createTask, 120);
+        const createTask = await pveRetryOnLock(() => pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc`, createParams));
+        await waitForPveTask(node, pveNode, createTask, 120, true);
       } catch (err) {
-        const errMsg = String(err.message).toLowerCase();
+        const errMsg = String(err.message || "").toLowerCase();
         if (errMsg.includes("does not exist") || errMsg.includes("no such file")) {
           const forcedVolid = await ensureLxcTemplateDownloaded(node, pveNode, resolvedTemplate, "local", true);
           createParams.ostemplate = forcedVolid;
-          const retryTask = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc`, createParams);
-          await waitForPveTask(node, pveNode, retryTask, 120);
+          const retryTask = await pveRetryOnLock(() => pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc`, createParams));
+          await waitForPveTask(node, pveNode, retryTask, 120, true);
+        } else if (errMsg.includes("changing feature flags") || errMsg.includes("root@pam")) {
+          const hasNesting = String(createParams.features || "").includes("nesting=1");
+          if (hasNesting) {
+            createParams.features = "nesting=1";
+          } else {
+            delete createParams.features;
+          }
+          warnings.push("Advanced LXC feature flags dropped due to non-root@pam API token permissions (kept nesting=1 if enabled).");
+          const retryTask = await pveRetryOnLock(() => pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc`, createParams));
+          await waitForPveTask(node, pveNode, retryTask, 120, true);
         } else if (String(err.message).includes("AllocateSpace")) {
           if (req.user.role === "admin") {
             return res.status(403).json({
@@ -4351,16 +4780,21 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
 
       // Start the fresh container
       try {
-        await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc/${s.vmid}/status/start`);
+        const startRes = await pveRetryOnLock(() => pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc/${s.vmid}/status/start`));
+        if (typeof startRes === "string" && startRes.startsWith("UPID:")) {
+          await waitForPveTask(node, pveNode, startRes, 30, false);
+        }
       } catch (startErr) {
         console.warn("Start container notice:", startErr.message);
+        warnings.push(`Container created, but start returned a notice: ${startErr.message}`);
       }
     }
 
     audit(req.user.id, "server_reinstall", `${s.type}:${s.vmid} (${s.name})`, req);
     res.json({
       ok: true,
-      message: `VPS "${s.name}" (VMID ${s.vmid}) reinstalled successfully! The system is now booting with the fresh operating system.`
+      warnings: warnings.length > 0 ? warnings : undefined,
+      message: `VPS "${s.name}" (VMID ${s.vmid}) reinstalled successfully! Hardware specs and network configuration have been restored.`
     });
   } catch (e) {
     next(e);
@@ -6575,7 +7009,9 @@ app.get("/api/admin/templates/options", requireAuth, requireAdmin, async (req, r
     const nodes = db.prepare("SELECT id, name, host, enabled FROM nodes WHERE enabled = 1").all();
     const users = db.prepare("SELECT id, username, email, role FROM users WHERE active = 1 ORDER BY username ASC").all();
 
-    const nodeId = req.query.nodeId ? Number(req.query.nodeId) : (nodes[0]?.id || null);
+    const requestedNodeId = req.query.nodeId ? Number(req.query.nodeId) : null;
+    const matchedNode = requestedNodeId ? nodes.find(n => Number(n.id) === requestedNodeId) : null;
+    const nodeId = matchedNode ? Number(matchedNode.id) : (nodes[0]?.id || null);
     let lxcTemplates = [];
     let qemuTemplates = [];
     let storages = [];
@@ -8813,6 +9249,350 @@ app.post("/api/servers/:id/power", requireAuth, async (req, res, next) => {
   }
 });
 
+function escapeHtmlMeta(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function serializeSafeJsonLd(obj) {
+  return JSON.stringify(obj)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+}
+
+function resolveAbsoluteUrl(origin, rawUrl) {
+  const val = String(rawUrl || "").trim();
+  if (!val) return "";
+  if (/^https?:\/\//i.test(val)) return val;
+  if (val.startsWith("/")) return `${origin}${val}`;
+  return `${origin}/${val}`;
+}
+
+/**
+ * Builds unified SEO, AEO (Answer Engine Optimization), and AGO (AI Generative Engine Optimization)
+ * metadata, Schema.org JSON-LD graphs, /llms.txt feeds, sitemap, and robots directives from live Settings.
+ */
+function buildSeoAeoAgoContext(req) {
+  const s = getSettings();
+  const host = req.get("host") || "localhost";
+  const proto = req.headers["x-forwarded-proto"]
+    ? String(req.headers["x-forwarded-proto"]).split(",")[0].trim()
+    : (req.protocol || "https");
+  const origin = `${proto}://${host}`;
+
+  const siteName = (s.site_name || "ALPM").trim();
+  const siteTitle = `${siteName} — VPS Control Panel`;
+  const tagline = (s.site_description || "High-Performance Proxmox VE VPS Cloud & KVM/LXC Control Panel").trim();
+  const primaryDesc = (s.seo_description || tagline || `${siteName} is a modern VPS Control Panel for Proxmox VE KVM and LXC virtual servers.`).trim();
+  const aeoDesc = primaryDesc.toLowerCase().includes("vps") || primaryDesc.toLowerCase().includes("control panel")
+    ? primaryDesc
+    : `${siteTitle}: ${primaryDesc}`;
+
+  const absIcon = resolveAbsoluteUrl(origin, s.site_icon || DEFAULT_SITE_LOGO);
+  const absFavicon = resolveAbsoluteUrl(origin, s.site_favicon || s.site_icon || DEFAULT_SITE_LOGO);
+  const absOgImage = resolveAbsoluteUrl(origin, s.og_image || s.site_icon || DEFAULT_SITE_LOGO);
+  const canonicalUrl = `${origin}/`;
+
+  const keywords = [
+    siteName,
+    `${siteName} VPS`,
+    `${siteName} VPS Control Panel`,
+    `${siteName} Cloud Panel`,
+    "VPS Control Panel",
+    "Proxmox VPS Control Panel",
+    "KVM VPS Management Panel",
+    "LXC Container Panel",
+    "Cloud Infrastructure Control Panel",
+    "Automated Cloud-Init VPS Provisioning",
+    "noVNC Web Console",
+    "xterm.js SSH Web Terminal"
+  ].join(", ");
+
+  const featureList = [
+    "Full KVM/QEMU Virtual Machine & LXC Container Management on Proxmox VE",
+    "One-Click OS Reinstall with Cloud-Init Static IP, SSH Keys & Disk Preservation",
+    "Real-Time CPU, Memory (RAM), Disk I/O & Network Telemetry via WebSockets",
+    "Browser-Based noVNC Graphical Console & xterm.js SSH Web Terminal",
+    "VM Snapshots, Instant Rollback, and Proxmox VZDump Backups",
+    "Dedicated IPv4/IPv6 Pool Allocation & Custom Deploy-Time Specs",
+    "Multi-Node Cluster & Cloudflare Proxied API Support",
+    "Scoped REST API Keys & Discord OAuth2 + 2FA Account Security"
+  ];
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": `${origin}/#website`,
+        "name": siteTitle,
+        "alternateName": [siteName, `${siteName} VPS Panel`, `${siteName} Cloud Control Panel`],
+        "url": canonicalUrl,
+        "description": aeoDesc,
+        "inLanguage": "en-US",
+        "publisher": { "@id": `${origin}/#organization` }
+      },
+      {
+        "@type": "Organization",
+        "@id": `${origin}/#organization`,
+        "name": siteName,
+        "url": canonicalUrl,
+        "description": tagline,
+        ...(absIcon ? { "logo": { "@type": "ImageObject", "url": absIcon } } : {})
+      },
+      {
+        "@type": "WebApplication",
+        "@id": `${origin}/#software`,
+        "name": siteTitle,
+        "alternateName": `${siteName} Control Panel`,
+        "url": canonicalUrl,
+        "applicationCategory": "DeveloperApplication",
+        "applicationSubCategory": "VPS Control Panel & Cloud Virtualization Management",
+        "operatingSystem": "Web, Linux, Proxmox VE",
+        "browserRequirements": "Requires modern web browser with JavaScript and WebSocket support",
+        "description": aeoDesc,
+        "keywords": keywords,
+        "featureList": featureList,
+        ...(absOgImage ? { "screenshot": absOgImage, "image": absOgImage } : {}),
+        "brand": { "@type": "Brand", "name": siteName },
+        "publisher": { "@id": `${origin}/#organization` },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/OnlineOnly"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "@id": `${origin}/#faq`,
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": `What is ${siteName} — VPS Control Panel?`,
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": `${siteTitle} is a web-based cloud and virtual private server management platform powered by Proxmox VE. ${primaryDesc}`
+            }
+          },
+          {
+            "@type": "Question",
+            "name": `Which virtualization types and features does ${siteName} support?`,
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": `${siteName} supports both full KVM (QEMU) virtual machines and lightweight LXC containers with automated Cloud-Init OS reinstallation, IPv4/IPv6 network management, snapshots, VZDump backups, live hardware rescaling, and browser noVNC/SSH consoles.`
+            }
+          },
+          {
+            "@type": "Question",
+            "name": `Can ${siteName} automate VPS deployment and billing integrations?`,
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": `Yes. ${siteName} includes standardized VM templates, dedicated IP pool auto-assignment, plan expiry and auto-suspension lifecycle policies, and granular scoped REST API keys with CIDR IP whitelisting.`
+            }
+          },
+          {
+            "@type": "Question",
+            "name": `How does ${siteName} protect user accounts and servers?`,
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": `${siteName} provides Discord OAuth2 linking, Discord DM One-Time Password 2FA with backup recovery codes, encrypted Proxmox node credentials, CSRF protection, and complete audit logging.`
+            }
+          }
+        ]
+      }
+    ]
+  };
+
+  const robotsTxt = [
+    "# Robots & AI Search Crawler Policy",
+    `# Platform: ${siteTitle}`,
+    "",
+    "User-agent: *",
+    "Allow: /",
+    "Allow: /llms.txt",
+    "Allow: /llms-full.txt",
+    "Disallow: /api/admin/",
+    "Disallow: /api/auth/",
+    "Disallow: /api/servers/",
+    "Disallow: /api/user/",
+    "",
+    "# Explicitly welcome AI Answer & Generative Engines",
+    "User-agent: Googlebot",
+    "Allow: /",
+    "",
+    "User-agent: Google-Extended",
+    "Allow: /",
+    "",
+    "User-agent: GPTBot",
+    "Allow: /",
+    "Allow: /llms.txt",
+    "Allow: /llms-full.txt",
+    "",
+    "User-agent: OAI-SearchBot",
+    "Allow: /",
+    "Allow: /llms.txt",
+    "Allow: /llms-full.txt",
+    "",
+    "User-agent: ChatGPT-User",
+    "Allow: /",
+    "Allow: /llms.txt",
+    "",
+    "User-agent: PerplexityBot",
+    "Allow: /",
+    "Allow: /llms.txt",
+    "Allow: /llms-full.txt",
+    "",
+    "User-agent: ClaudeBot",
+    "Allow: /",
+    "Allow: /llms.txt",
+    "Allow: /llms-full.txt",
+    "",
+    `Sitemap: ${origin}/sitemap.xml`
+  ].join("\n");
+
+  const todayIso = new Date().toISOString().split("T")[0];
+  const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>${escapeHtmlMeta(canonicalUrl)}</loc>
+    <lastmod>${todayIso}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>${escapeHtmlMeta(`${origin}/llms.txt`)}</loc>
+    <lastmod>${todayIso}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>${escapeHtmlMeta(`${origin}/llms-full.txt`)}</loc>
+    <lastmod>${todayIso}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+</urlset>`;
+
+  const llmsTxt = [
+    `# ${siteTitle}`,
+    "",
+    `> ${aeoDesc}`,
+    "",
+    `${siteName} is a Proxmox VE cloud and VPS control panel designed for hosting providers, developers, and teams to deploy, monitor, and manage KVM/QEMU virtual machines and LXC containers.`,
+    "",
+    "## Canonical & Brand Identity",
+    `- Brand Name: ${siteName}`,
+    `- Official Title: ${siteTitle}`,
+    `- Category: VPS Control Panel / Cloud Virtualization Management`,
+    `- Tagline: ${tagline}`,
+    `- Canonical URL: ${canonicalUrl}`,
+    "",
+    "## Key Capabilities",
+    ...featureList.map(f => `- ${f}`),
+    "",
+    "## AI Knowledge Resources",
+    `- [Full Platform Reference & FAQ](${origin}/llms-full.txt): Detailed capabilities, architecture, and Q&A for AI search engines (ChatGPT, Gemini, Perplexity, Claude).`,
+    `- [Sitemap](${origin}/sitemap.xml): XML sitemap for search engine indexing.`
+  ].join("\n");
+
+  const llmsFullTxt = [
+    `# ${siteTitle} — Complete AI & Answer Engine Reference`,
+    "",
+    `> ${aeoDesc}`,
+    "",
+    "## 1. Overview",
+    `**${siteTitle}** (${canonicalUrl}) is a high-performance cloud and virtual private server control panel built for Proxmox VE infrastructure. ${tagline}`,
+    "",
+    "## 2. Core Features",
+    ...featureList.map(f => `- **${f.split(" with ")[0].split(" via ")[0]}**: ${f}`),
+    "",
+    "## 3. Frequently Asked Questions (AEO)",
+    ...jsonLd["@graph"][3].mainEntity.flatMap(qa => [
+      `### ${qa.name}`,
+      qa.acceptedAnswer.text,
+      ""
+    ]),
+    "## 4. Technical Stack",
+    "- Hypervisor Integration: Proxmox VE REST API (direct port 8006 or Cloudflare HTTPS Proxy ports 443/8443/2096)",
+    "- Guests Supported: KVM / QEMU full virtualization & LXC Linux containers",
+    "- Console & Telemetry: Real-time WebSocket metrics, HTML5 noVNC Console, and xterm.js SSH Terminal",
+    "- Automation & Security: Cloud-Init, IPv4/IPv6 IP pools, scoped API keys, Discord OAuth2 & DM OTP 2FA"
+  ].join("\n");
+
+  const aiPluginJson = {
+    schema_version: "v1",
+    name_for_human: siteTitle,
+    name_for_model: siteName.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "vps_control_panel",
+    description_for_human: aeoDesc,
+    description_for_model: `${siteTitle} — ${aeoDesc}. Features KVM/QEMU and LXC VPS provisioning, Cloud-Init OS reinstallation, snapshots, backups, web noVNC/SSH console, live telemetry, and scoped REST API automation.`,
+    auth: { type: "none" },
+    logo_url: absIcon || undefined,
+    legal_info_url: canonicalUrl
+  };
+
+  return {
+    s,
+    origin,
+    siteName,
+    siteTitle,
+    tagline,
+    primaryDesc,
+    aeoDesc,
+    keywords,
+    canonicalUrl,
+    absIcon,
+    absFavicon,
+    absOgImage,
+    featureList,
+    jsonLd,
+    robotsTxt,
+    sitemapXml,
+    llmsTxt,
+    llmsFullTxt,
+    aiPluginJson
+  };
+}
+
+app.get("/robots.txt", (req, res) => {
+  const ctx = buildSeoAeoAgoContext(req);
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.send(ctx.robotsTxt);
+});
+
+app.get("/sitemap.xml", (req, res) => {
+  const ctx = buildSeoAeoAgoContext(req);
+  res.setHeader("Content-Type", "application/xml; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.send(ctx.sitemapXml);
+});
+
+app.get("/llms.txt", (req, res) => {
+  const ctx = buildSeoAeoAgoContext(req);
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.send(ctx.llmsTxt);
+});
+
+app.get("/llms-full.txt", (req, res) => {
+  const ctx = buildSeoAeoAgoContext(req);
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.send(ctx.llmsFullTxt);
+});
+
+app.get("/.well-known/ai-plugin.json", (req, res) => {
+  const ctx = buildSeoAeoAgoContext(req);
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.json(ctx.aiPluginJson);
+});
+
 app.get("*", (req, res) => {
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ error: "API endpoint not found." });
@@ -8823,31 +9603,46 @@ app.get("*", (req, res) => {
 
   try {
     const rawHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
-    const s = getSettings();
-    const siteName = s.site_name || "ALPM";
-    const siteTitle = `${siteName} — VPS Control Panel`;
-    const siteDesc = s.seo_description || s.site_description || "Next-Generation Proxmox VE VPS Cloud Management Platform";
-    const ogImg = s.og_image || s.site_icon || "";
-    const iconImg = s.site_icon || "";
-    const favIcon = s.site_favicon || iconImg;
-    const initial = (siteName.trim()[0] || "A").toUpperCase();
-    const brandHtml = iconImg
-      ? `<img class="brand-logo-img" src="${iconImg}" alt="${siteName}"><span>${siteName}</span>`
-      : `<span class="brand-mark">${initial}</span><span>${siteName}</span>`;
+    const ctx = buildSeoAeoAgoContext(req);
+    const eSiteName = escapeHtmlMeta(ctx.siteName);
+    const eSiteTitle = escapeHtmlMeta(ctx.siteTitle);
+    const eAeoDesc = escapeHtmlMeta(ctx.aeoDesc);
+    const eKeywords = escapeHtmlMeta(ctx.keywords);
+    const eCanonical = escapeHtmlMeta(ctx.canonicalUrl);
+    const eOgImg = escapeHtmlMeta(ctx.absOgImage);
+    const eFavicon = escapeHtmlMeta(ctx.absFavicon);
+    const eIconImg = escapeHtmlMeta(ctx.absIcon);
+    const initial = escapeHtmlMeta((ctx.siteName.trim()[0] || "A").toUpperCase());
+    const brandHtml = ctx.absIcon
+      ? `<img class="brand-logo-img" src="${eIconImg}" alt="${eSiteName}"><span>${eSiteName}</span>`
+      : `<span class="brand-mark">${initial}</span><span>${eSiteName}</span>`;
+
+    const noscriptSeoHtml = `<noscript><main style="max-width:860px;margin:40px auto;padding:24px;font-family:Inter,sans-serif;color:#f4f4f5"><h1>${eSiteTitle}</h1><p>${eAeoDesc}</p><section><h2>Key Capabilities</h2><ul>${ctx.featureList.map(f => `<li>${escapeHtmlMeta(f)}</li>`).join("")}</ul></section><section><h2>Frequently Asked Questions</h2>${ctx.jsonLd["@graph"][3].mainEntity.map(qa => `<h3>${escapeHtmlMeta(qa.name)}</h3><p>${escapeHtmlMeta(qa.acceptedAnswer.text)}</p>`).join("")}</section></main></noscript>`;
 
     let html = rawHtml
-      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${siteTitle}</title>`)
-      .replace(/<meta name="description"[^>]*>/i, `<meta name="description" content="${siteDesc}">`)
-      .replace(/<meta property="og:title"[^>]*>/i, `<meta property="og:title" content="${siteTitle}">`)
-      .replace(/<meta property="og:description"[^>]*>/i, `<meta property="og:description" content="${siteDesc}">`)
-      .replace(/<meta property="og:image"[^>]*>/i, `<meta property="og:image" content="${ogImg}">`)
-      .replace(/<link rel="icon"[^>]*>/i, favIcon ? `<link rel="icon" href="${favIcon}">` : '<link rel="icon" href="data:,">')
-      .replace(/<div class="brand"><span class="brand-mark">[\s\S]*?<\/div>/i, `<div class="brand">${brandHtml}</div>`);
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${eSiteTitle}</title>`)
+      .replace(/<meta name="description"[^>]*>/i, `<meta name="description" content="${eAeoDesc}" id="metaDescription">`)
+      .replace(/<meta name="keywords"[^>]*>/i, `<meta name="keywords" content="${eKeywords}" id="metaKeywords">`)
+      .replace(/<meta name="application-name"[^>]*>/i, `<meta name="application-name" content="${eSiteTitle}" id="metaAppName">`)
+      .replace(/<link rel="canonical"[^>]*>/i, `<link rel="canonical" href="${eCanonical}" id="canonicalLink">`)
+      .replace(/<meta property="og:site_name"[^>]*>/i, `<meta property="og:site_name" content="${eSiteName}" id="ogSiteName">`)
+      .replace(/<meta property="og:url"[^>]*>/i, `<meta property="og:url" content="${eCanonical}" id="ogUrl">`)
+      .replace(/<meta property="og:title"[^>]*>/i, `<meta property="og:title" content="${eSiteTitle}" id="ogTitle">`)
+      .replace(/<meta property="og:description"[^>]*>/i, `<meta property="og:description" content="${eAeoDesc}" id="ogDescription">`)
+      .replace(/<meta property="og:image"[^>]*>/i, `<meta property="og:image" content="${eOgImg}" id="ogImage">`)
+      .replace(/<meta name="twitter:title"[^>]*>/i, `<meta name="twitter:title" content="${eSiteTitle}" id="twitterTitle">`)
+      .replace(/<meta name="twitter:description"[^>]*>/i, `<meta name="twitter:description" content="${eAeoDesc}" id="twitterDescription">`)
+      .replace(/<meta name="twitter:image"[^>]*>/i, `<meta name="twitter:image" content="${eOgImg}" id="twitterImage">`)
+      .replace(/<link rel="icon"[^>]*>/i, eFavicon ? `<link rel="icon" href="${eFavicon}" id="siteFaviconLink">` : '<link rel="icon" href="data:," id="siteFaviconLink">')
+      .replace(/<script type="application\/ld\+json" id="seoJsonLd">[\s\S]*?<\/script>/i, `<script type="application/ld+json" id="seoJsonLd">${serializeSafeJsonLd(ctx.jsonLd)}</script>`)
+      .replace(/<div class="brand"><span class="brand-mark">[\s\S]*?<\/div>/i, `<div class="brand">${brandHtml}</div>`)
+      .replace(/<!-- SSR_NOSCRIPT_SEO -->/i, noscriptSeoHtml);
 
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
+    res.setHeader("Link", `<${ctx.origin}/llms.txt>; rel="alternate"; type="text/plain"; title="LLMs.txt"`);
     res.send(html);
   } catch (err) {
     res.sendFile(path.join(__dirname, "index.html"));
