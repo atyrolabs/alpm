@@ -1391,6 +1391,7 @@ label[for] {
 .terminal-modal-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .terminal-modal-actions button {
@@ -1437,6 +1438,128 @@ label[for] {
 }
 .terminal-screen-container .xterm-viewport {
   overflow-y: auto !important;
+}
+.terminal-screen-container.vnc-mode {
+  padding: 0;
+  background: #000;
+}
+#vncMount {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  overflow: hidden;
+  touch-action: none;
+  position: relative;
+}
+#vncMount > div {
+  width: 100% !important;
+  height: 100% !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  background: #000 !important;
+}
+#vncMount canvas {
+  outline: none !important;
+  max-width: 100%;
+  max-height: 100%;
+}
+.vnc-quick-bar {
+  display: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 14px;
+  background: #0c0c10;
+  border-bottom: 1px solid var(--line);
+}
+.vnc-quick-bar.open {
+  display: flex;
+}
+.vnc-quick-bar button {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.vnc-quick-bar button:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.vnc-type-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: 1 1 220px;
+  max-width: 360px;
+}
+.vnc-type-form input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.node-shell-panel {
+  display: flex;
+  flex-direction: column;
+  height: 540px;
+  min-height: 380px;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  background: #09090b;
+  padding: 0 !important;
+}
+.node-shell-panel.is-fullscreen {
+  position: fixed !important;
+  inset: 12px !important;
+  z-index: 9999 !important;
+  height: auto !important;
+  width: auto !important;
+  border-radius: 12px !important;
+}
+#nodeShellMount {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+#nodeShellMount .xterm {
+  height: 100%;
+}
+#nodeShellMount .xterm-helpers {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  z-index: 5 !important;
+  pointer-events: none !important;
+}
+#nodeShellMount textarea {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0.001 !important;
+  filter: opacity(0.001) !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  outline: none !important;
 }
 
 /* --- Embedded xterm.js Core & Anti-Glitch Styles --- */
@@ -4825,7 +4948,22 @@ async function handleRootClick(e) {
       if (action === "view-node") return await openNode(id);
       if (action === "back-nodes") { state.page = "nodes"; return await renderPage(); }
       if (action === "node-refresh") return await renderPage();
-      if (action === "node-tab") { state.nodeTab = act.dataset.tab; return await renderPage(); }
+      if (action === "node-tab") {
+        if (window._activeNodeShellCleanup) {
+          try { window._activeNodeShellCleanup(); } catch (_) {}
+          window._activeNodeShellCleanup = null;
+        }
+        state.nodeTab = act.dataset.tab;
+        const cached = window._currentNodeDetailsData;
+        const tabContentEl = document.getElementById("nodeTabContent");
+        if (cached && Number(cached.node?.id) === Number(state.currentNodeId) && tabContentEl) {
+          document.querySelectorAll('.tab-btn[data-action="node-tab"]').forEach(b => b.classList.toggle("active", b.dataset.tab === state.nodeTab));
+          tabContentEl.innerHTML = renderNodeTabContent(cached);
+          if (state.nodeTab === "shell") initNodeRootShell(cached);
+          return;
+        }
+        return await renderPage();
+      }
       if (action === "vps-refresh") return await renderPage();
       if (action === "vps-tab") { state.vpsTab = act.dataset.tab; return await renderPage(); }
       if (action === "snapshot-rollback") return await rollbackSnapshot(id, act.dataset.snap);
@@ -4893,6 +5031,10 @@ async function loadDashboard() {
 }
 
 async function renderPage() {
+  if (window._activeNodeShellCleanup) {
+    try { window._activeNodeShellCleanup(); } catch (_) {}
+    window._activeNodeShellCleanup = null;
+  }
   const adminOnlyPages = ["templates", "users", "nodes", "node-details", "create-vps", "assign", "tasks", "logs", "settings", "api-keys"];
   if (adminOnlyPages.includes(state.page) && state.user?.role !== "admin") {
     state.page = "overview";
@@ -4967,13 +5109,15 @@ function renderSkeleton() {
 }
 
 async function overview(c) {
-  const d = await api("/dashboard");
+  const [d, admin] = await Promise.all([
+    api("/dashboard"),
+    state.user.role === "admin" ? api("/admin/overview") : Promise.resolve({})
+  ]);
   state.servers = d.servers;
-  let admin = {};
-  if (state.user.role === "admin") admin = await api("/admin/overview");
   c.innerHTML = `<div class="page-head"><div><h1>Infrastructure overview</h1><p>Monitor and manage your Proxmox VE resources.</p></div><button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button></div><div class="grid stats"><div class="stat"><div class="stat-top">Total VPS <span class="stat-icon">${ico("servers")}</span></div><div class="stat-value" id="dashTotalVps">${d.counts.total}</div></div><div class="stat"><div class="stat-top">KVM Instances <span class="stat-icon">${ico("kvm")}</span></div><div class="stat-value" id="dashKvmVps">${d.counts.qemu}</div></div><div class="stat"><div class="stat-top">LXC Containers <span class="stat-icon">${ico("lxc")}</span></div><div class="stat-value" id="dashLxcVps">${d.counts.lxc}</div></div><div class="stat"><div class="stat-top">${state.user.role === "admin" ? "Registered Users" : "Account Role"} <span class="stat-icon">${ico("users")}</span></div><div class="stat-value" style="font-size:24px;text-transform:capitalize">${state.user.role === "admin" ? admin.users : esc(state.user.role)}</div></div></div><div class="panel"><div class="panel-title"><h3>Recent virtual servers</h3><button class="btn ghost small" data-page="servers">View all servers ${ico("arrowRight", "sm")}</button></div><div id="recentServersContainer">${serverCards(d.servers.slice(0, 4))}</div></div>${state.user.role === "admin" ? `<div class="grid two-col"><div class="panel" style="margin-bottom:0"><div class="panel-title"><h3>Platform summary</h3></div><div class="spec-row"><span class="k">Proxmox clusters / nodes</span><span class="v">${admin.nodes || 0}</span></div><div class="spec-row"><span class="k">Online &amp; active nodes</span><span class="v">${admin.enabledNodes || 0}</span></div><div class="spec-row"><span class="k">Assigned VPS instances</span><span class="v">${admin.servers || 0}</span></div></div><div class="panel" style="margin-bottom:0"><div class="panel-title"><h3>Quick actions</h3></div><div class="grid grid-2" style="gap:10px"><button class="btn primary" data-page="create-vps">${ico("zap")} Create VPS</button><button class="btn" data-page="assign">${ico("users", "sm")} Assign VPS</button><button class="btn" data-page="nodes">${ico("nodes", "sm")} Manage nodes</button><button class="btn" data-page="users">${ico("sliders", "sm")} Manage users</button></div></div></div>` : ""}`;
-  // Use Promise.all for parallel status updates
-  if (d.servers.length) updateServerStatuses(d.servers.slice(0, 4));
+  // Only probe individual statuses for VMs not already resolved by /dashboard batch
+  const staleRecent = d.servers.slice(0, 4).filter(x => !x.status || x.status === "unknown");
+  if (staleRecent.length) updateServerStatuses(staleRecent);
 }
 
 function formatExpiryBadge(s) {
@@ -5116,7 +5260,8 @@ async function serversPage(c) {
   state.servers = d.servers;
   const suspendedCount = d.servers.filter(x => x.is_suspended).length;
   c.innerHTML = `<div class="page-head"><div><h1>Virtual servers</h1><p>All VPS instances assigned to ${state.user.role === "admin" ? "your platform" : "your account"}.</p></div><div style="display:flex;gap:8px">${state.user.role === "admin" ? `<button class="btn primary" data-page="create-vps">${ico("zap")} Create VPS</button>` : ''}<button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button></div></div><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px"><div style="display:flex;align-items:center;gap:10px;flex:1;min-width:180px"><input type="text" id="vpsSearchInput" value="${esc(state.vpsSearchQuery)}" placeholder="Search name, VMID, node…" style="background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 14px;color:#fff;font-size:13px;width:100%"></div><div id="vpsFilterChips" style="display:flex;gap:6px;flex-wrap:wrap"><button class="preset-chip ${state.vpsFilterType === 'all' ? 'active' : ''}" data-vps-filter="all">All (${d.servers.length})</button><button class="preset-chip ${state.vpsFilterType === 'running' ? 'active' : ''}" data-vps-filter="running">${ico("statusDot", "sm", "color:var(--green)")} Running</button><button class="preset-chip ${state.vpsFilterType === 'stopped' ? 'active' : ''}" data-vps-filter="stopped">${ico("statusDot", "sm", "color:var(--red)")} Stopped</button><button class="preset-chip ${state.vpsFilterType === 'suspended' ? 'active' : ''}" data-vps-filter="suspended">${ico("lock", "sm", "color:#f59e0b")} Suspended (${suspendedCount})</button><button class="preset-chip ${state.vpsFilterType === 'expired' ? 'active' : ''}" data-vps-filter="expired">${ico("clock", "sm", "color:#ef4444")} Expired (${d.servers.filter(x => x.is_expired || (x.expires_at && new Date(x.expires_at).getTime() <= Date.now())).length})</button><button class="preset-chip ${state.vpsFilterType === 'qemu' ? 'active' : ''}" data-vps-filter="qemu">${ico("kvm", "sm")} KVM</button><button class="preset-chip ${state.vpsFilterType === 'lxc' ? 'active' : ''}" data-vps-filter="lxc">${ico("lxc", "sm")} LXC</button></div></div><div id="serverCardsContainer">${serverCards(filterServers(d.servers))}</div>`;
-  updateServerStatuses(d.servers);
+  const unresolvedServers = d.servers.filter(x => !x.status || x.status === "unknown");
+  if (unresolvedServers.length > 0 && unresolvedServers.length <= 12) updateServerStatuses(unresolvedServers);
   setupVpsFilterEvents(d.servers);
 }
 
@@ -6472,6 +6617,7 @@ async function openXtermConsole(id) {
         <button id="btnTermCtrlC" title="Send Ctrl+C interrupt signal">${ico("code", "sm")} Ctrl+C</button>
         <button id="btnTermCad" title="Send Ctrl+Alt+Del signal">${ico("refresh", "sm")} Ctrl+Alt+Del</button>
         <button id="btnTermClear" title="Clear terminal screen">${ico("trash", "sm")} Clear</button>
+        <button id="btnSwitchToVnc" title="Switch to Graphical VNC Console">${ico("monitor", "sm")} Graphical VNC</button>
         <button id="btnTermReconnect" title="Reconnect console session">${ico("zap", "sm")} Reconnect</button>
         <button id="btnTermFullscreen" title="Toggle Fullscreen">${ico("external", "sm")} <span id="btnFullscreenText">Fullscreen</span></button>
         <button class="btn-close-term" data-close title="Close Terminal">✕</button>
@@ -6697,6 +6843,14 @@ async function openXtermConsole(id) {
     reconnectBtn.onclick = () => {
       cleanupSession();
       initConnection();
+    };
+  }
+
+  const switchVncBtn = $("#btnSwitchToVnc");
+  if (switchVncBtn) {
+    switchVncBtn.onclick = () => {
+      cleanupSession();
+      openVncConsole(id);
     };
   }
 
@@ -7052,6 +7206,296 @@ async function openXtermConsole(id) {
   initConnection();
 }
 
+async function openVncConsole(id) {
+  const s = (state.servers || []).find(x => x.id === id) || { id, name: "VPS", vmid: "", type: "qemu" };
+
+  showModal(`
+    <div class="terminal-modal-header">
+      <div class="terminal-modal-title">
+        <h3>${ico("monitor")} ${esc(s.name)} <span class="muted" style="font-weight:400;font-size:13px">#${s.vmid} (VNC)</span></h3>
+        <div id="vncStatusBadge" class="terminal-status-badge connecting">
+          <span class="terminal-status-dot"></span>
+          <span id="vncStatusText">Connecting…</span>
+        </div>
+      </div>
+      <div class="terminal-modal-actions">
+        <button id="btnVncCad" title="Send Ctrl+Alt+Del to VM">${ico("refresh", "sm")} Ctrl+Alt+Del</button>
+        <button id="btnVncScale" title="Toggle Scale to Fit">${ico("external", "sm")} <span id="btnVncScaleText">Scale: Fit</span></button>
+        <button id="btnVncKeys" title="Show Virtual Keys & Text Typer">${ico("code", "sm")} Keys / Paste</button>
+        <button id="btnSwitchToXterm" title="Switch to SSH / TTY Terminal">${ico("code", "sm")} SSH Terminal</button>
+        <button id="btnVncReconnect" title="Reconnect VNC session">${ico("zap", "sm")} Reconnect</button>
+        <button id="btnVncFullscreen" title="Toggle Fullscreen">${ico("external", "sm")} <span id="btnVncFsText">Fullscreen</span></button>
+        <button class="btn-close-term" data-close title="Close VNC Console">✕</button>
+      </div>
+    </div>
+    <div id="vncQuickBar" class="vnc-quick-bar">
+      <button type="button" data-vnc-key="0xff1b" data-vnc-code="Escape">Esc</button>
+      <button type="button" data-vnc-key="0xff09" data-vnc-code="Tab">Tab</button>
+      <button type="button" data-vnc-key="0xff0d" data-vnc-code="Enter">Enter</button>
+      <button type="button" id="btnVncCtrlC">Ctrl+C</button>
+      <button type="button" data-vnc-key="0xffbf" data-vnc-code="F2">F2</button>
+      <button type="button" data-vnc-key="0xffc5" data-vnc-code="F8">F8</button>
+      <button type="button" data-vnc-key="0xffc7" data-vnc-code="F10">F10</button>
+      <button type="button" id="btnVncMobileKb">Keyboard</button>
+      <form id="vncTypeForm" class="vnc-type-form">
+        <input id="vncTypeInput" type="text" placeholder="Type/paste text to send…" autocomplete="off" />
+        <button type="submit">Send</button>
+      </form>
+    </div>
+    <input id="vncMobileInput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-hidden="true" style="position:fixed;top:0;left:-9999px;width:1px;height:1px;opacity:0" />
+    <div class="terminal-screen-container vnc-mode">
+      <div id="vncMount"></div>
+      <div id="vncOverlay" style="position:absolute;inset:0;background:rgba(5,8,17,0.88);backdrop-filter:blur(4px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:20;padding:24px;text-align:center">
+        <div class="spinner" style="width:28px;height:28px;border:3px solid rgba(255,255,255,0.12);border-top-color:#38bdf8;border-radius:50%;animation:spin 0.8s linear infinite"></div>
+        <div id="vncOverlayTitle" style="font-size:15px;font-weight:700;color:#fff">Connecting to Graphical VNC Console…</div>
+        <div id="vncOverlaySub" class="muted small" style="max-width:420px">Authenticating directly via Proxmox API token (zero login required)…</div>
+      </div>
+    </div>
+  `, "modal-terminal");
+
+  const modalEl = $("#modalRoot .modal-terminal");
+  const statusBadge = $("#vncStatusBadge");
+  const statusText = $("#vncStatusText");
+  const overlay = $("#vncOverlay");
+  const overlayTitle = $("#vncOverlayTitle");
+  const overlaySub = $("#vncOverlaySub");
+  const quickBar = $("#vncQuickBar");
+
+  let rfb = null;
+  let scaleFit = true;
+  let connectingCancelled = false;
+
+  if (window.innerWidth <= 768 && quickBar) {
+    quickBar.classList.add("open");
+  }
+
+  const setStatus = (st, text) => {
+    if (!statusBadge || !statusText) return;
+    statusBadge.className = `terminal-status-badge ${st}`;
+    statusText.textContent = text;
+  };
+
+  const cleanupVnc = () => {
+    connectingCancelled = true;
+    if (rfb) {
+      try { rfb.disconnect(); } catch (_) {}
+      rfb = null;
+    }
+  };
+  window._activeConsoleCleanup = cleanupVnc;
+
+  const focusVnc = () => {
+    if (rfb) {
+      try { rfb.focus(); } catch (_) {}
+    }
+  };
+
+  const sendAsciiTextToRfb = (text) => {
+    if (!rfb || !text) return;
+    for (const ch of text) {
+      if (ch === "\n" || ch === "\r") {
+        rfb.sendKey(0xff0d, "Enter");
+        continue;
+      }
+      const code = ch.charCodeAt(0);
+      if (code >= 0x20 && code <= 0x7e) {
+        rfb.sendKey(code, null);
+      }
+    }
+  };
+
+  const cadBtn = $("#btnVncCad");
+  if (cadBtn) {
+    cadBtn.onclick = () => {
+      if (rfb) {
+        rfb.sendCtrlAltDel();
+        toast("Sent Ctrl+Alt+Del to VPS.");
+      }
+      focusVnc();
+    };
+  }
+
+  const scaleBtn = $("#btnVncScale");
+  if (scaleBtn) {
+    scaleBtn.onclick = () => {
+      scaleFit = !scaleFit;
+      if (rfb) rfb.scaleViewport = scaleFit;
+      const lbl = $("#btnVncScaleText");
+      if (lbl) lbl.textContent = scaleFit ? "Scale: Fit" : "Scale: 1:1";
+      focusVnc();
+    };
+  }
+
+  const keysBtn = $("#btnVncKeys");
+  if (keysBtn && quickBar) {
+    keysBtn.onclick = () => {
+      quickBar.classList.toggle("open");
+      focusVnc();
+    };
+  }
+
+  const switchXtermBtn = $("#btnSwitchToXterm");
+  if (switchXtermBtn) {
+    switchXtermBtn.onclick = () => {
+      cleanupVnc();
+      openXtermConsole(id);
+    };
+  }
+
+  const fsBtn = $("#btnVncFullscreen");
+  if (fsBtn) {
+    fsBtn.onclick = () => {
+      if (!modalEl) return;
+      modalEl.classList.toggle("is-fullscreen");
+      const lbl = $("#btnVncFsText");
+      if (lbl) lbl.textContent = modalEl.classList.contains("is-fullscreen") ? "Exit Fullscreen" : "Fullscreen";
+      focusVnc();
+    };
+  }
+
+  const reconnectBtn = $("#btnVncReconnect");
+  if (reconnectBtn) {
+    reconnectBtn.onclick = () => {
+      cleanupVnc();
+      connectingCancelled = false;
+      initVncConnection();
+    };
+  }
+
+  if (quickBar) {
+    quickBar.querySelectorAll("button[data-vnc-key]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!rfb) return;
+        const keysym = Number(btn.getAttribute("data-vnc-key"));
+        const code = btn.getAttribute("data-vnc-code") || null;
+        if (keysym) rfb.sendKey(keysym, code);
+        focusVnc();
+      };
+    });
+  }
+
+  const ctrlCBtn = $("#btnVncCtrlC");
+  if (ctrlCBtn) {
+    ctrlCBtn.onclick = () => {
+      if (rfb) {
+        rfb.sendKey(0xffe3, "ControlLeft", true);
+        rfb.sendKey(0x0063, "KeyC");
+        rfb.sendKey(0xffe3, "ControlLeft", false);
+      }
+      focusVnc();
+    };
+  }
+
+  const typeForm = $("#vncTypeForm");
+  const typeInput = $("#vncTypeInput");
+  if (typeForm && typeInput) {
+    typeForm.onsubmit = (e) => {
+      e.preventDefault();
+      if (!rfb) return;
+      const val = typeInput.value;
+      if (val) {
+        sendAsciiTextToRfb(val);
+        typeInput.value = "";
+        toast("Text typed into VNC console.");
+      }
+      focusVnc();
+    };
+  }
+
+  const mobKbBtn = $("#btnVncMobileKb");
+  const mobInput = $("#vncMobileInput");
+  if (mobKbBtn && mobInput) {
+    mobKbBtn.onclick = () => mobInput.focus();
+    mobInput.addEventListener("input", () => {
+      const val = mobInput.value;
+      mobInput.value = "";
+      if (val) sendAsciiTextToRfb(val);
+    });
+    mobInput.addEventListener("keydown", (e) => {
+      if (!rfb) return;
+      if (e.key === "Backspace") { e.preventDefault(); rfb.sendKey(0xff08, "Backspace"); }
+      else if (e.key === "Enter") { e.preventDefault(); rfb.sendKey(0xff0d, "Enter"); }
+    });
+  }
+
+  async function initVncConnection() {
+    setStatus("connecting", "Connecting…");
+    if (overlay) {
+      overlay.style.display = "flex";
+      const sp = overlay.querySelector(".spinner");
+      if (sp) sp.style.display = "block";
+      if (overlayTitle) overlayTitle.textContent = "Connecting to Graphical VNC Console…";
+      if (overlaySub) overlaySub.textContent = "Initializing noVNC framebuffer over encrypted bridge…";
+    }
+
+    try {
+      const [{ default: RFB }, res] = await Promise.all([
+        import("/novnc/core/rfb.js"),
+        api(`/servers/${id}/vncproxy`, { method: "POST" })
+      ]);
+
+      if (connectingCancelled) return;
+      if (!res.ok || !res.sessionId) {
+        throw new Error(res.error || "Failed to initialize Proxmox VNC session.");
+      }
+
+      const mountEl = document.getElementById("vncMount");
+      if (!mountEl) return;
+      mountEl.innerHTML = "";
+
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${proto}//${location.host}/ws/vnc?session=${encodeURIComponent(res.sessionId)}`;
+
+      rfb = new RFB(mountEl, wsUrl, {
+        credentials: { password: res.password || "" },
+        wsProtocols: ["binary"]
+      });
+      rfb.scaleViewport = scaleFit;
+      rfb.resizeSession = true;
+      rfb.clipViewport = false;
+
+      rfb.addEventListener("connect", () => {
+        setStatus("connected", "VNC Connected");
+        if (overlay) overlay.style.display = "none";
+        focusVnc();
+      });
+
+      rfb.addEventListener("credentialsrequired", () => {
+        if (rfb && res.password) {
+          try { rfb.sendCredentials({ password: res.password }); } catch (_) {}
+        }
+      });
+
+      rfb.addEventListener("disconnect", (e) => {
+        if (connectingCancelled) return;
+        setStatus("disconnected", "Disconnected");
+        if (overlay) {
+          overlay.style.display = "flex";
+          const sp = overlay.querySelector(".spinner");
+          if (sp) sp.style.display = "none";
+          if (overlayTitle) overlayTitle.textContent = e?.detail?.clean ? "VNC Session Closed" : "VNC Connection Interrupted";
+          if (overlaySub) overlaySub.textContent = e?.detail?.clean
+            ? "Click Reconnect above to start a new graphical VNC session."
+            : "Could not stream VM display. Ensure the VPS is running and click Reconnect.";
+        }
+      });
+    } catch (err) {
+      if (connectingCancelled) return;
+      setStatus("disconnected", "Failed");
+      if (overlay) {
+        overlay.style.display = "flex";
+        const sp = overlay.querySelector(".spinner");
+        if (sp) sp.style.display = "none";
+        if (overlayTitle) overlayTitle.textContent = "VNC Console Unavailable";
+        if (overlaySub) overlaySub.textContent = err?.message || "Failed to start VNC console.";
+      }
+      toast(err?.message || "VNC failed to connect", "error");
+    }
+  }
+
+  initVncConnection();
+}
+
 async function consoleModal(id) {
   const s = (state.servers || []).find(x => x.id === id) || { id, name: 'VPS', vmid: '' };
   showModal(`<div class="modal-head"><h3>${ico("monitor")} Console & Remote Access</h3><button class="close" data-close>×</button></div><div class="empty">Detecting network interface and Proxmox node access…</div>`);
@@ -7092,7 +7536,7 @@ async function consoleModal(id) {
     const sshHost = ipAddress || `<server-ip>`;
     const sshCmd = `ssh ${sshUser}@${sshHost}`;
 
-    showModal(`<div class="modal-head"><div><h3>${ico("monitor")} Remote Console & Access</h3><p class="muted small" style="margin:2px 0 0">Server: <b>${esc(s.name)}</b> (VMID ${s.vmid} · ${esc(s.type.toUpperCase())})</p></div><button class="close" data-close>×</button></div><div style="display:flex;flex-direction:column;gap:16px"><div class="panel" style="background:var(--panel2);margin:0"><div class="panel-title"><h4>${ico("key")} Quick SSH Terminal Connection</h4></div><p class="muted small" style="margin-bottom:8px">Connect directly from your local terminal or SSH client:</p><div style="display:flex;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 12px;gap:10px"><code id="sshCmdText" style="flex:1;font-family:'Space Grotesk',monospace;color:#86efac;font-size:13px;user-select:all">${esc(sshCmd)}</code><button class="btn small primary" id="copySshBtn" style="padding:5px 12px">${ico("clipboard")} Copy</button></div></div><div class="panel" style="background:var(--panel2);margin:0"><div class="panel-title"><h4>${ico("monitor")} Proxmox VE Web Console (xterm.js)</h4><span class="tag" style="background:rgba(34,197,94,0.12);color:#86efac;border-color:rgba(34,197,94,0.3)">Direct Interactive Shell</span></div><p class="muted small" style="margin-bottom:12px">Launch full interactive terminal console directly inside the panel (zero Proxmox authentication required):</p><div style="display:flex;gap:10px;align-items:center"><button class="btn primary" id="openProxmoxWebConsoleBtn" style="padding:10px 18px;font-weight:700">${ico("monitor")} Open Vps Terminal</button></div></div><div class="panel" style="background:var(--panel2);margin:0"><div class="panel-title"><h4>${ico("logs")} Network & Hardware Details</h4></div><div class="spec-row"><span class="k">Active IP Address</span><span class="v" style="font-family:'Space Grotesk',monospace">${ipAddress ? `<b style="color:var(--green)">${ipAddress}</b>` : '<span class="muted">DHCP / Guest agent reporting…</span>'}</span></div><div class="spec-row"><span class="k">SSH User</span><span class="v" style="font-family:'Space Grotesk',monospace"><b>${esc(sshUser)}</b></span></div><div class="spec-row"><span class="k">SSH Port</span><span class="v" style="font-family:'Space Grotesk',monospace"><b>22</b></span></div><div class="spec-row"><span class="k">Virtual Bridge</span><span class="v" style="font-family:'Space Grotesk',monospace">${cData.net0 ? (cData.net0.match(/bridge=([^,]+)/)?.[1] || 'vmbr0') : 'vmbr0'}</span></div><div class="spec-row"><span class="k">MAC Address</span><span class="v" style="font-family:'Space Grotesk',monospace">${cData.net0 ? (cData.net0.match(/(?:virtio|hwaddr|macaddr)=([A-Fa-f0-9:]+)/)?.[1] || '—') : '—'}</span></div></div></div>`);
+    showModal(`<div class="modal-head"><div><h3>${ico("monitor")} Remote Console & Access</h3><p class="muted small" style="margin:2px 0 0">Server: <b>${esc(s.name)}</b> (VMID ${s.vmid} · ${esc(s.type.toUpperCase())})</p></div><button class="close" data-close>×</button></div><div style="display:flex;flex-direction:column;gap:16px"><div class="panel" style="background:var(--panel2);margin:0"><div class="panel-title"><h4>${ico("key")} Quick SSH Terminal Connection</h4></div><p class="muted small" style="margin-bottom:8px">Connect directly from your local terminal or SSH client:</p><div style="display:flex;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 12px;gap:10px"><code id="sshCmdText" style="flex:1;font-family:'Space Grotesk',monospace;color:#86efac;font-size:13px;user-select:all">${esc(sshCmd)}</code><button class="btn small primary" id="copySshBtn" style="padding:5px 12px">${ico("clipboard")} Copy</button></div></div><div class="panel" style="background:var(--panel2);margin:0"><div class="panel-title"><h4>${ico("monitor")} Proxmox VE Browser Consoles (VNC & xterm.js)</h4><span class="tag" style="background:rgba(34,197,94,0.12);color:#86efac;border-color:rgba(34,197,94,0.3)">Zero Proxmox Login</span></div><p class="muted small" style="margin-bottom:12px">Launch full graphical VNC screen (BIOS/OS installer/desktop) or interactive SSH/TTY terminal directly inside the panel:</p><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center"><button class="btn primary" id="openVncConsoleBtn" style="padding:10px 18px;font-weight:700">${ico("monitor")} Graphical VNC Console</button><button class="btn" id="openProxmoxWebConsoleBtn" style="padding:10px 18px;font-weight:700">${ico("code")} SSH / TTY Terminal</button></div></div><div class="panel" style="background:var(--panel2);margin:0"><div class="panel-title"><h4>${ico("logs")} Network & Hardware Details</h4></div><div class="spec-row"><span class="k">Active IP Address</span><span class="v" style="font-family:'Space Grotesk',monospace">${ipAddress ? `<b style="color:var(--green)">${ipAddress}</b>` : '<span class="muted">DHCP / Guest agent reporting…</span>'}</span></div><div class="spec-row"><span class="k">SSH User</span><span class="v" style="font-family:'Space Grotesk',monospace"><b>${esc(sshUser)}</b></span></div><div class="spec-row"><span class="k">SSH Port</span><span class="v" style="font-family:'Space Grotesk',monospace"><b>22</b></span></div><div class="spec-row"><span class="k">Virtual Bridge</span><span class="v" style="font-family:'Space Grotesk',monospace">${cData.net0 ? (cData.net0.match(/bridge=([^,]+)/)?.[1] || 'vmbr0') : 'vmbr0'}</span></div><div class="spec-row"><span class="k">MAC Address</span><span class="v" style="font-family:'Space Grotesk',monospace">${cData.net0 ? (cData.net0.match(/(?:virtio|hwaddr|macaddr)=([A-Fa-f0-9:]+)/)?.[1] || '—') : '—'}</span></div></div></div>`);
 
     const copyBtn = $("#copySshBtn");
     if (copyBtn) {
@@ -7103,6 +7547,12 @@ async function consoleModal(id) {
         } catch {
           toast("Copy failed, please select and copy manually.", "error");
         }
+      };
+    }
+    const openVncBtn = $("#openVncConsoleBtn");
+    if (openVncBtn) {
+      openVncBtn.onclick = () => {
+        openVncConsole(id);
       };
     }
     const openBtn = $("#openProxmoxWebConsoleBtn");
@@ -7520,6 +7970,379 @@ async function nodesPage(c) {
 
 async function openNode(id) { state.currentNodeId = id; state.page = "node-details"; state.nodeTab = state.nodeTab || "overview"; await renderPage(); }
 
+function getXtermTextClean(t) {
+  if (!t || !t.buffer || !t.buffer.active) return "";
+  const b = t.buffer.active;
+  const lines = [];
+  for (let i = 0; i < b.length; i++) {
+    const line = b.getLine(i);
+    if (line) lines.push(line.translateToString(true));
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  return lines.join("\n");
+}
+
+function copyXtermTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(() => fallbackXtermCopy(text));
+  } else {
+    fallbackXtermCopy(text);
+  }
+}
+
+function fallbackXtermCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand("copy"); } catch (_) {}
+  document.body.removeChild(ta);
+}
+
+async function ensureGlobalXtermAvailable() {
+  const getTermCtor = () => (typeof window.Terminal === "function" ? window.Terminal : (window.Terminal?.Terminal || window.Terminal?.default || null));
+  const getFitCtor = () => (window.FitAddon?.FitAddon || (typeof window.FitAddon === "function" ? window.FitAddon : (window.FitAddon?.default || null)));
+  const injectScript = (src) => new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = false;
+    s.setAttribute("data-cfasync", "false");
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`Failed to load: ${src}`));
+    document.head.appendChild(s);
+  });
+
+  let Term = getTermCtor();
+  let Fit = getFitCtor();
+  if (Term && Fit) return { Term, Fit };
+
+  for (let i = 0; i < 15; i++) {
+    await new Promise(r => setTimeout(r, 100));
+    Term = getTermCtor();
+    Fit = getFitCtor();
+    if (Term && Fit) return { Term, Fit };
+  }
+
+  try {
+    await injectScript(`/xterm/lib/xterm.js?_t=${Date.now()}`);
+    await injectScript(`/xterm-addon-fit/lib/xterm-addon-fit.js?_t=${Date.now()}`);
+  } catch (e) {
+    console.warn("[xterm] Local load failed, attempting CDN fallback:", e);
+  }
+
+  Term = getTermCtor();
+  Fit = getFitCtor();
+  if (Term && Fit) return { Term, Fit };
+
+  try {
+    await injectScript("https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js");
+    await injectScript("https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js");
+  } catch (e) {
+    console.error("[xterm] CDN load failed:", e);
+  }
+
+  Term = getTermCtor();
+  Fit = getFitCtor();
+  if (Term && Fit) return { Term, Fit };
+  throw new Error("Terminal engine (xterm.js) could not be loaded. Please disable Cloudflare Rocket Loader or check network connection.");
+}
+
+async function initNodeRootShell(d) {
+  const node = d?.node;
+  const pveNode = d?.pveNode || "";
+  if (!node || !node.id) return;
+
+  const panelEl = document.getElementById("nodeShellPanel");
+  const mountEl = document.getElementById("nodeShellMount");
+  const containerEl = document.getElementById("nodeShellScreenContainer");
+  const statusBadge = document.getElementById("nodeShellStatusBadge");
+  const statusText = document.getElementById("nodeShellStatusText");
+  const overlayBanner = document.getElementById("nodeShellOverlay");
+  const overlayTitle = document.getElementById("nodeShellOverlayTitle");
+  const overlaySub = document.getElementById("nodeShellOverlaySub");
+  if (!mountEl) return;
+
+  let term = null;
+  let fitAddon = null;
+  let ws = null;
+  let resizeObserver = null;
+  let domObserver = null;
+  let keepAliveInterval = null;
+  let handleWindowKeyDown = null;
+  let cancelled = false;
+
+  const setStatus = (st, text) => {
+    if (!statusBadge || !statusText) return;
+    statusBadge.className = `terminal-status-badge ${st}`;
+    statusText.textContent = text;
+  };
+
+  const focusShell = () => {
+    if (!term || !mountEl) return;
+    const ta = mountEl.querySelector("textarea.xterm-helper-textarea") || mountEl.querySelector("textarea");
+    if (ta) {
+      try { ta.focus({ preventScroll: true }); } catch (_) { try { ta.focus(); } catch (_) {} }
+    }
+    try { term.focus(); } catch (_) {}
+  };
+
+  const cleanupShell = () => {
+    cancelled = true;
+    if (handleWindowKeyDown) {
+      try { window.removeEventListener("keydown", handleWindowKeyDown, true); } catch (_) {}
+      handleWindowKeyDown = null;
+    }
+    if (keepAliveInterval) { clearInterval(keepAliveInterval); keepAliveInterval = null; }
+    if (resizeObserver) { try { resizeObserver.disconnect(); } catch (_) {} resizeObserver = null; }
+    if (domObserver) { try { domObserver.disconnect(); } catch (_) {} domObserver = null; }
+    if (ws) {
+      try { ws.onopen = null; ws.onmessage = null; ws.onclose = null; ws.onerror = null; ws.close(); } catch (_) {}
+      ws = null;
+    }
+    if (term) {
+      try { term.dispose(); } catch (_) {}
+      term = null;
+    }
+  };
+  window._activeNodeShellCleanup = cleanupShell;
+
+  const bindBtn = (sel, fn) => {
+    const el = document.querySelector(sel);
+    if (el) {
+      el.onclick = () => {
+        fn(el);
+        try { el.blur(); } catch (_) {}
+        focusShell();
+      };
+    }
+  };
+
+  bindBtn("#btnNodeShellCopy", () => {
+    if (!term) return;
+    const text = term.getSelection() || getXtermTextClean(term);
+    if (text && text.trim()) {
+      copyXtermTextToClipboard(text);
+      toast(`Copied ${text.length} characters from Node Root Shell!`);
+    } else {
+      toast("No shell output to copy yet.", "warning");
+    }
+  });
+  bindBtn("#btnNodeShellPaste", async () => {
+    try {
+      const text = navigator.clipboard?.readText ? await navigator.clipboard.readText() : "";
+      if (text && term) term.paste(text);
+      else toast("Please use Ctrl+V to paste.", "warning");
+    } catch {
+      toast("Clipboard access blocked. Please use Ctrl+V.", "warning");
+    }
+  });
+  bindBtn("#btnNodeShellEnter", () => {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "input", data: "\r" }));
+  });
+  bindBtn("#btnNodeShellCtrlC", () => {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "input", data: "\x03" }));
+  });
+  bindBtn("#btnNodeShellClear", () => {
+    if (term) term.clear();
+  });
+  bindBtn("#btnNodeShellFullscreen", () => {
+    if (!panelEl) return;
+    panelEl.classList.toggle("is-fullscreen");
+    const lbl = document.getElementById("btnNodeShellFsText");
+    if (lbl) lbl.textContent = panelEl.classList.contains("is-fullscreen") ? "Exit Fullscreen" : "Fullscreen";
+    setTimeout(() => {
+      if (fitAddon && term) {
+        fitAddon.fit();
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      }
+      focusShell();
+    }, 120);
+  });
+  bindBtn("#btnNodeShellReconnect", () => {
+    cleanupShell();
+    cancelled = false;
+    window._activeNodeShellCleanup = cleanupShell;
+    startConnection();
+  });
+
+  async function startConnection() {
+    setStatus("connecting", "Connecting…");
+    if (overlayBanner) {
+      overlayBanner.style.display = "flex";
+      if (overlayTitle) overlayTitle.textContent = `Connecting to Proxmox Node Root Shell (${pveNode})…`;
+      if (overlaySub) overlaySub.textContent = "Authenticating directly via Proxmox API token (zero Proxmox login)…";
+    }
+
+    try {
+      const [{ Term: TerminalCtor, Fit: FitAddonCtor }, res] = await Promise.all([
+        ensureGlobalXtermAvailable(),
+        api(`/admin/nodes/${node.id}/shell`, { method: "POST", body: JSON.stringify({ pveNode }) })
+      ]);
+      if (cancelled) return;
+      if (!res.ok || !res.sessionId) {
+        throw new Error(res.error || "Failed to initialize Proxmox node shell.");
+      }
+
+      mountEl.innerHTML = "";
+      term = new TerminalCtor({
+        cursorBlink: true,
+        cursorStyle: "bar",
+        fontSize: 13,
+        lineHeight: 1.25,
+        fontFamily: "'Cascadia Code', 'Fira Code', 'JetBrains Mono', 'Consolas', monospace",
+        theme: { background: "#09090b", foreground: "#e4e4e7", cursor: "#ffffff", selectionBackground: "rgba(255,255,255,0.25)", black: "#09090b", red: "#ef4444", green: "#22c55e", yellow: "#eab308", blue: "#38bdf8", magenta: "#a855f7", cyan: "#06b6d4", white: "#f8fafc" },
+        convertEol: true,
+        scrollback: 5000
+      });
+      fitAddon = new FitAddonCtor();
+      term.loadAddon(fitAddon);
+      term.open(mountEl);
+      fitAddon.fit();
+
+      term.attachCustomKeyEventHandler((e) => {
+        if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C") && e.type === "keydown") {
+          const sel = term.getSelection();
+          if (sel && sel.length > 0) {
+            copyXtermTextToClipboard(sel);
+            toast("Selected text copied to clipboard!");
+            return false;
+          }
+          return true;
+        }
+        if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V")) return false;
+        if (e.type === "keypress") {
+          const code = e.charCode || e.keyCode || (e.key && e.key.charCodeAt(0));
+          return Boolean(code === 32 || e.key === " " || (code >= 65 && code <= 90));
+        }
+        return true;
+      });
+
+      if (containerEl) {
+        containerEl.onclick = (e) => {
+          if (e?.target?.closest("button")) return;
+          focusShell();
+        };
+      }
+
+      handleWindowKeyDown = (e) => {
+        if (!term || !document.getElementById("nodeShellMount")) return;
+        const target = e.target;
+        if (target && (target.tagName === "INPUT" || (target.tagName === "TEXTAREA" && !panelEl?.contains(target)) || target.tagName === "SELECT")) return;
+        if (target && target.tagName === "BUTTON" && panelEl?.contains(target)) {
+          try { target.blur(); } catch (_) {}
+        }
+        focusShell();
+      };
+      window.addEventListener("keydown", handleWindowKeyDown, true);
+
+      const sanitizeDom = () => {
+        mountEl.querySelectorAll(".xterm-char-measure-element, [class*='char-measure']").forEach(el => {
+          el.style.setProperty("display", "none", "important");
+          el.style.setProperty("visibility", "hidden", "important");
+        });
+      };
+      sanitizeDom();
+      term.onRender(sanitizeDom);
+
+      let lastCols = 0;
+      let lastRows = 0;
+      const sendResize = (cols, rows) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const c = Math.max(10, Math.min(500, Number(cols) || 80));
+        const r = Math.max(5, Math.min(200, Number(rows) || 24));
+        if (c === lastCols && r === lastRows) return;
+        lastCols = c;
+        lastRows = r;
+        ws.send(JSON.stringify({ type: "resize", cols: c, rows: r }));
+      };
+
+      const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${wsProto}//${location.host}/ws/node-shell?session=${encodeURIComponent(res.sessionId)}`);
+
+      ws.onopen = () => {
+        fitAddon.fit();
+        sendResize(term.cols, term.rows);
+        keepAliveInterval = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+        }, 15000);
+      };
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === "status") {
+            if (msg.status === "connected") {
+              setStatus("connected", "Root Shell Live");
+              if (overlayBanner) overlayBanner.style.display = "none";
+              fitAddon.fit();
+              sendResize(term.cols, term.rows);
+              focusShell();
+            } else if (msg.status === "disconnected") {
+              setStatus("disconnected", "Disconnected");
+            }
+          } else if (msg.type === "data" && typeof msg.data === "string") {
+            if (overlayBanner && overlayBanner.style.display !== "none") overlayBanner.style.display = "none";
+            term.write(msg.data);
+          } else if (msg.type === "error") {
+            setStatus("disconnected", "Error");
+            term.write(`\r\n\x1b[1;31m[Node Root Shell Error] ${msg.message}\x1b[0m\r\n`);
+          }
+        } catch {
+          term.write(evt.data);
+        }
+      };
+
+      ws.onerror = () => {
+        setStatus("disconnected", "Bridge Error");
+        if (overlayBanner) {
+          overlayBanner.style.display = "flex";
+          if (overlayTitle) overlayTitle.textContent = "Root Shell Connection Failed";
+          if (overlaySub) overlaySub.textContent = "Could not connect to Proxmox node terminal bridge.";
+        }
+      };
+
+      ws.onclose = () => {
+        setStatus("disconnected", "Disconnected");
+      };
+
+      let lastInputData = null;
+      let lastInputTime = 0;
+      term.onData((data) => {
+        if (!data) return;
+        const now = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+        if (data === lastInputData && ((data.length > 1 && now - lastInputTime < 300) || (data.length === 1 && now - lastInputTime < 40))) {
+          return;
+        }
+        lastInputData = data;
+        lastInputTime = now;
+        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "input", data }));
+      });
+      term.onResize((sz) => sendResize(sz.cols, sz.rows));
+
+      if (window.ResizeObserver) {
+        resizeObserver = new ResizeObserver(() => {
+          if (fitAddon && term) fitAddon.fit();
+        });
+        resizeObserver.observe(mountEl);
+      }
+      focusShell();
+    } catch (err) {
+      if (cancelled) return;
+      setStatus("disconnected", "Unavailable");
+      if (overlayBanner) {
+        overlayBanner.style.display = "flex";
+        if (overlayTitle) overlayTitle.textContent = "Unable to Launch Node Root Shell";
+        if (overlaySub) overlaySub.textContent = err.message || "Failed to initialize Proxmox node shell.";
+      }
+      toast(err.message, "error");
+    }
+  }
+
+  startConnection();
+}
+
 async function nodeDashboardPage(c) {
   const id = state.currentNodeId;
   let n = (window._atyroNodes || []).find(x => x.id === id);
@@ -7542,6 +8365,7 @@ async function nodeDashboardPage(c) {
   `;
   try {
     const d = await api(`/admin/nodes/${id}/details`);
+    window._currentNodeDetailsData = d;
     const node = d.node, pveNode = d.pveNode, ver = d.version || {}, st = d.status || null, cluster = d.clusterInfo || {};
     const net = d.network || [], vms = d.vms || [], summary = d.vmSummary || {}, storage = d.storage || [];
     const isOnline = cluster.status === "online" || !st || st.status === "online";
@@ -7561,7 +8385,8 @@ async function nodeDashboardPage(c) {
     const diskPct = diskTotal > 0 && st?.rootfs?.used ? ((diskUsed / diskTotal) * 100).toFixed(1) : null;
     const activeNics = net.filter(x => x.active).length;
 
-    c.innerHTML = `<div style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><button class="btn ghost small" data-action="back-nodes">${ico("arrowLeft")} Back to Proxmox nodes</button><div class="actions"><button class="btn ghost" data-action="node-refresh">${ico("refresh")} Refresh</button><button class="btn" data-action="test-node" data-id="${id}">Test API</button><button class="btn" data-action="edit-node" data-id="${id}">Edit Node</button></div></div><div class="vps-head"><div class="vps-title-wrap"><div class="vps-title"><h1>${esc(node.name)}</h1><span class="badge ${isOnline ? 'running' : 'stopped'}">${ico("statusDot", "sm")} ${isOnline ? 'Online' : 'Offline'}</span></div><div class="vps-badges"><span class="badge">PVE Node: <b>${esc(pveNode)}</b></span><span class="badge">Proxmox VE ${esc(ver.version || '9.x')} (rel ${esc(ver.release || '9.x')})</span><span class="badge">Host: ${esc(node.host)}:${node.port}</span><span class="badge">Hosted VMs: <b>${vms.length}</b></span>${st?.uptime ? `<span class="badge">${ico("clock", "sm")} Uptime: ${formatUptime(st.uptime)}</span>` : ''}</div></div></div><div class="metric-grid"><div class="metric-card"><div class="metric-top"><span>CPU UTILIZATION</span><span style="color:var(--accent)">${hostCpuPct != null ? hostCpuPct + '%' : summary.allocatedCpu + ' vCPUs'}</span></div><div class="metric-val">${hostCpuPct != null ? hostCpuPct + '%' : summary.allocatedCpu + ' Cores'}</div><div class="metric-sub">${st?.cpuinfo ? `${cpuCores} Cores · ${cpuSockets} Sockets` : `${summary.allocatedCpu} vCPUs provisioned`}</div><div class="progress"><div class="progress-bar" style="width:${hostCpuPct != null ? Math.min(100, Math.max(2, hostCpuPct)) : 100}%"></div></div><div class="small muted" style="margin-top:8px">Load avg: <b>${loadAvg}</b></div></div><div class="metric-card"><div class="metric-top"><span>HOST MEMORY (RAM)</span><span>${memPct != null ? memPct + '%' : formatBytes(summary.allocatedMem)}</span></div><div class="metric-val">${memPct != null ? formatBytes(memUsed) : formatBytes(summary.allocatedMem)}</div><div class="metric-sub">${memPct != null ? `of ${formatBytes(memTotal)} (${formatBytes(memFree)} free)` : `Allocated across ${summary.total} VMs`}</div><div class="progress"><div class="progress-bar green" style="width:${memPct != null ? Math.min(100, Math.max(2, memPct)) : 100}%"></div></div><div class="small muted" style="margin-top:8px">${swapTotal > 0 ? `Swap: ${formatBytes(swapUsed)} / ${formatBytes(swapTotal)}` : `RAM allocation: ${formatBytes(summary.allocatedMem)}`}</div></div><div class="metric-card"><div class="metric-top"><span>STORAGE / ROOT DISK</span><span>${diskPct != null ? diskPct + '%' : formatBytes(summary.allocatedDisk)}</span></div><div class="metric-val">${diskPct != null ? formatBytes(diskUsed) : formatBytes(summary.allocatedDisk)}</div><div class="metric-sub">${diskPct != null ? `of ${formatBytes(diskTotal)} (${formatBytes(diskFree)} free)` : `Total virtual disk allocated`}</div><div class="progress"><div class="progress-bar blue" style="width:${diskPct != null ? Math.min(100, Math.max(2, diskPct)) : 100}%"></div></div><div class="small muted" style="margin-top:8px">${st?.rootfs ? `Root filesystem: ${formatBytes(diskTotal)}` : `Provisioned disks: ${formatBytes(summary.allocatedDisk)}`}</div></div><div class="metric-card"><div class="metric-top"><span>HOSTED VIRTUAL MACHINES</span><span style="color:var(--green)">${summary.running} Running</span></div><div class="metric-val">${summary.total} VMs / LXC</div><div class="metric-sub"><span style="color:var(--green)">${ico("statusDot", "sm")} ${summary.running} running</span> &nbsp; <span style="color:var(--red)">${ico("statusDot", "sm")} ${summary.stopped} stopped</span></div><div class="progress"><div class="progress-bar purple" style="width:${summary.total > 0 ? Math.round((summary.running / summary.total) * 100) : 0}%"></div></div><div class="small muted" style="margin-top:8px">Active Interfaces: <b>${activeNics} of ${net.length} NICs</b></div></div></div>${d.statusSysAuditRequired ? `<div class="notice" style="margin-bottom:20px;border-color:rgba(234,179,8,0.2);background:rgba(234,179,8,0.05);color:#fbbf24;border-radius:12px;padding:16px"><div style="font-weight:700;font-size:14px;margin-bottom:6px;display:flex;align-items:center;gap:7px"><span>${ico("lightbulb", "sm", "color:var(--yellow)")}</span> Proxmox Host Hardware Sensor Metrics (Host CPU %, Memory Gauge, Kernel)</div><div style="line-height:1.6">Node information, Proxmox version, Network adapters (${net.length} NICs), and all ${vms.length} hosted VMs with vCPU/RAM/Disk metrics are successfully loaded.<br>To also stream real-time host-level physical CPU/Memory hardware sensors, add <b>Sys.Audit</b> or <b>PVEAuditor</b> permission to this API token in Proxmox VE:<br><b>Datacenter -> Permissions -> Add -> API Token Permission</b> (Path: <code>/</code>, Token: <code>${esc(node.token_id)}</code>, Role: <code>Sys.Audit</code> or <code>PVEAuditor</code>).</div></div>` : ''}<div class="tab-nav"><button class="tab-btn ${state.nodeTab === 'overview' ? 'active' : ''}" data-action="node-tab" data-tab="overview">${ico("monitor")} System & Hardware Specs</button><button class="tab-btn ${state.nodeTab === 'vms' ? 'active' : ''}" data-action="node-tab" data-tab="vms">${ico("box")} Hosted Virtual Machines (${vms.length})</button><button class="tab-btn ${state.nodeTab === 'network' ? 'active' : ''}" data-action="node-tab" data-tab="network">${ico("network")} Network Interfaces (${net.length})</button><button class="tab-btn ${state.nodeTab === 'storage' ? 'active' : ''}" data-action="node-tab" data-tab="storage">${ico("backup")} Storage Pools (${storage.length})</button></div><div id="nodeTabContent">${renderNodeTabContent(d)}</div>`;
+    c.innerHTML = `<div style="margin-bottom:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><button class="btn ghost small" data-action="back-nodes">${ico("arrowLeft")} Back to Proxmox nodes</button><div class="actions"><button class="btn ghost" data-action="node-refresh">${ico("refresh")} Refresh</button><button class="btn" data-action="test-node" data-id="${id}">Test API</button><button class="btn" data-action="edit-node" data-id="${id}">Edit Node</button></div></div><div class="vps-head"><div class="vps-title-wrap"><div class="vps-title"><h1>${esc(node.name)}</h1><span class="badge ${isOnline ? 'running' : 'stopped'}">${ico("statusDot", "sm")} ${isOnline ? 'Online' : 'Offline'}</span></div><div class="vps-badges"><span class="badge">PVE Node: <b>${esc(pveNode)}</b></span><span class="badge">Proxmox VE ${esc(ver.version || '9.x')} (rel ${esc(ver.release || '9.x')})</span><span class="badge">Host: ${esc(node.host)}:${node.port}</span><span class="badge">Hosted VMs: <b>${vms.length}</b></span>${st?.uptime ? `<span class="badge">${ico("clock", "sm")} Uptime: ${formatUptime(st.uptime)}</span>` : ''}</div></div></div><div class="metric-grid"><div class="metric-card"><div class="metric-top"><span>CPU UTILIZATION</span><span style="color:var(--accent)">${hostCpuPct != null ? hostCpuPct + '%' : summary.allocatedCpu + ' vCPUs'}</span></div><div class="metric-val">${hostCpuPct != null ? hostCpuPct + '%' : summary.allocatedCpu + ' Cores'}</div><div class="metric-sub">${st?.cpuinfo ? `${cpuCores} Cores · ${cpuSockets} Sockets` : `${summary.allocatedCpu} vCPUs provisioned`}</div><div class="progress"><div class="progress-bar" style="width:${hostCpuPct != null ? Math.min(100, Math.max(2, hostCpuPct)) : 100}%"></div></div><div class="small muted" style="margin-top:8px">Load avg: <b>${loadAvg}</b></div></div><div class="metric-card"><div class="metric-top"><span>HOST MEMORY (RAM)</span><span>${memPct != null ? memPct + '%' : formatBytes(summary.allocatedMem)}</span></div><div class="metric-val">${memPct != null ? formatBytes(memUsed) : formatBytes(summary.allocatedMem)}</div><div class="metric-sub">${memPct != null ? `of ${formatBytes(memTotal)} (${formatBytes(memFree)} free)` : `Allocated across ${summary.total} VMs`}</div><div class="progress"><div class="progress-bar green" style="width:${memPct != null ? Math.min(100, Math.max(2, memPct)) : 100}%"></div></div><div class="small muted" style="margin-top:8px">${swapTotal > 0 ? `Swap: ${formatBytes(swapUsed)} / ${formatBytes(swapTotal)}` : `RAM allocation: ${formatBytes(summary.allocatedMem)}`}</div></div><div class="metric-card"><div class="metric-top"><span>STORAGE / ROOT DISK</span><span>${diskPct != null ? diskPct + '%' : formatBytes(summary.allocatedDisk)}</span></div><div class="metric-val">${diskPct != null ? formatBytes(diskUsed) : formatBytes(summary.allocatedDisk)}</div><div class="metric-sub">${diskPct != null ? `of ${formatBytes(diskTotal)} (${formatBytes(diskFree)} free)` : `Total virtual disk allocated`}</div><div class="progress"><div class="progress-bar blue" style="width:${diskPct != null ? Math.min(100, Math.max(2, diskPct)) : 100}%"></div></div><div class="small muted" style="margin-top:8px">${st?.rootfs ? `Root filesystem: ${formatBytes(diskTotal)}` : `Provisioned disks: ${formatBytes(summary.allocatedDisk)}`}</div></div><div class="metric-card"><div class="metric-top"><span>HOSTED VIRTUAL MACHINES</span><span style="color:var(--green)">${summary.running} Running</span></div><div class="metric-val">${summary.total} VMs / LXC</div><div class="metric-sub"><span style="color:var(--green)">${ico("statusDot", "sm")} ${summary.running} running</span> &nbsp; <span style="color:var(--red)">${ico("statusDot", "sm")} ${summary.stopped} stopped</span></div><div class="progress"><div class="progress-bar purple" style="width:${summary.total > 0 ? Math.round((summary.running / summary.total) * 100) : 0}%"></div></div><div class="small muted" style="margin-top:8px">Active Interfaces: <b>${activeNics} of ${net.length} NICs</b></div></div></div>${d.statusSysAuditRequired ? `<div class="notice" style="margin-bottom:20px;border-color:rgba(234,179,8,0.2);background:rgba(234,179,8,0.05);color:#fbbf24;border-radius:12px;padding:16px"><div style="font-weight:700;font-size:14px;margin-bottom:6px;display:flex;align-items:center;gap:7px"><span>${ico("lightbulb", "sm", "color:var(--yellow)")}</span> Proxmox Host Hardware Sensor Metrics (Host CPU %, Memory Gauge, Kernel)</div><div style="line-height:1.6">Node information, Proxmox version, Network adapters (${net.length} NICs), and all ${vms.length} hosted VMs with vCPU/RAM/Disk metrics are successfully loaded.<br>To also stream real-time host-level physical CPU/Memory hardware sensors, add <b>Sys.Audit</b> or <b>PVEAuditor</b> permission to this API token in Proxmox VE:<br><b>Datacenter -> Permissions -> Add -> API Token Permission</b> (Path: <code>/</code>, Token: <code>${esc(node.token_id)}</code>, Role: <code>Sys.Audit</code> or <code>PVEAuditor</code>).</div></div>` : ''}<div class="tab-nav"><button class="tab-btn ${state.nodeTab === 'overview' ? 'active' : ''}" data-action="node-tab" data-tab="overview">${ico("monitor")} System & Hardware Specs</button><button class="tab-btn ${state.nodeTab === 'vms' ? 'active' : ''}" data-action="node-tab" data-tab="vms">${ico("box")} Hosted Virtual Machines (${vms.length})</button><button class="tab-btn ${state.nodeTab === 'network' ? 'active' : ''}" data-action="node-tab" data-tab="network">${ico("network")} Network Interfaces (${net.length})</button><button class="tab-btn ${state.nodeTab === 'storage' ? 'active' : ''}" data-action="node-tab" data-tab="storage">${ico("backup")} Storage Pools (${storage.length})</button><button class="tab-btn ${state.nodeTab === 'shell' ? 'active' : ''}" data-action="node-tab" data-tab="shell">${ico("code")} Root Shell (xterm.js)</button></div><div id="nodeTabContent">${renderNodeTabContent(d)}</div>`;
+    if (state.nodeTab === "shell") initNodeRootShell(d);
   } catch (err) {
     c.innerHTML = `<div class="panel"><div class="empty">Error loading Proxmox node details: ${esc(err.message)} <br><br><button class="btn" data-action="back-nodes">${ico("arrowLeft")} Back to nodes</button></div></div>`;
     toast(err.message, "error");
@@ -7585,6 +8410,9 @@ function renderNodeTabContent(d) {
   }
   if (state.nodeTab === "storage") {
     return `<div class="panel"><div class="panel-title"><div><h3>Proxmox Storage Pools</h3><p class="muted small" style="margin:4px 0 0">Storage configuration for node ${esc(pveNode)}</p></div></div>${storage.length > 0 ? `<div class="table-wrap"><table><thead><tr><th>STORAGE</th><th>TYPE</th><th>CONTENT</th><th>TOTAL</th><th>USED</th><th>FREE</th><th>STATUS</th></tr></thead><tbody>${storage.map(s => `<tr><td><b>${esc(s.storage || s.id)}</b></td><td><span class="tag">${esc(s.type || "dir")}</span></td><td>${esc(s.content || "images, rootdir")}</td><td>${formatBytes(s.total)}</td><td>${formatBytes(s.used)}</td><td>${formatBytes(s.avail)}</td><td>${s.active ? '<span style="color:var(--green)">Active</span>' : 'Inactive'}</td></tr>`).join("")}</tbody></table></div>` : `<div class="empty">Storage pool details require <code>Datastore.Audit</code> or <code>Sys.Audit</code> permission in Proxmox VE.<br><span class="muted small">Virtual disk allocation of ${formatBytes(summary.allocatedDisk)} across all VMs is verified in the VM Breakdown tab.</span></div>`}</div>`;
+  }
+  if (state.nodeTab === "shell") {
+    return `<div id="nodeShellPanel" class="panel node-shell-panel"><div class="terminal-modal-header"><div class="terminal-modal-title"><h3>${ico("code")} root@${esc(pveNode)} <span class="muted" style="font-weight:400;font-size:13px">(Proxmox Host Root Shell)</span></h3><div id="nodeShellStatusBadge" class="terminal-status-badge connecting"><span class="terminal-status-dot"></span><span id="nodeShellStatusText">Connecting…</span></div></div><div class="terminal-modal-actions"><button type="button" id="btnNodeShellCopy" title="Copy selected or full output">${ico("clipboard", "sm")} Copy Text</button><button type="button" id="btnNodeShellPaste" title="Paste clipboard into root shell">${ico("clipboard", "sm")} Paste</button><button type="button" id="btnNodeShellEnter" title="Send Enter key">${ico("cornerDownLeft", "sm")} Enter</button><button type="button" id="btnNodeShellCtrlC" title="Send Ctrl+C interrupt">${ico("code", "sm")} Ctrl+C</button><button type="button" id="btnNodeShellClear" title="Clear shell screen">${ico("trash", "sm")} Clear</button><button type="button" id="btnNodeShellReconnect" title="Reconnect root shell session">${ico("zap", "sm")} Reconnect</button><button type="button" id="btnNodeShellFullscreen" title="Toggle Fullscreen">${ico("external", "sm")} <span id="btnNodeShellFsText">Fullscreen</span></button></div></div><div class="terminal-screen-container" id="nodeShellScreenContainer"><div id="nodeShellMount"></div><div id="nodeShellOverlay" style="position:absolute;inset:0;background:rgba(5,8,17,0.88);backdrop-filter:blur(4px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:20;padding:24px;text-align:center"><div class="spinner" style="width:26px;height:26px;border:3px solid rgba(255,255,255,0.12);border-top-color:#38bdf8;border-radius:50%;animation:spin 0.8s linear infinite"></div><div id="nodeShellOverlayTitle" style="font-size:15px;font-weight:700;color:#fff">Connecting to Proxmox Node Root Shell…</div><div id="nodeShellOverlaySub" class="muted small" style="max-width:460px">Authenticating directly via Proxmox API token (zero Proxmox login required)…</div></div></div></div>`;
   }
   return `<div class="spec-cards"><div class="spec-box"><h4>${ico("cpu")} Host System & Architecture</h4><div class="spec-row"><span class="k">Proxmox VE Manager</span><span class="v">${esc(ver.version || "9.2.2")}</span></div><div class="spec-row"><span class="k">Proxmox Release</span><span class="v">${esc(ver.release || "9.2")}</span></div><div class="spec-row"><span class="k">Proxmox Repository ID</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:11px">${esc(ver.repoid || "—")}</span></div><div class="spec-row"><span class="k">PVE Node Name</span><span class="v"><b>${esc(pveNode)}</b></span></div><div class="spec-row"><span class="k">Linux Kernel Version</span><span class="v">${esc(st?.kversion || "Linux 6.8+ (Proxmox VE kernel)")}</span></div><div class="spec-row"><span class="k">CGroup Engine</span><span class="v">${cluster["cgroup-mode"] ? `cgroup-mode ${cluster["cgroup-mode"]} (unified)` : "cgroup-mode 2 (systemd)"}</span></div><div class="spec-row"><span class="k">CPU Cores (Total Allocated)</span><span class="v">${summary.allocatedCpu} vCPUs across ${summary.total} VMs</span></div><div class="spec-row"><span class="k">Total Memory Provisioned</span><span class="v">${formatBytes(summary.allocatedMem)}</span></div><div class="spec-row"><span class="k">Total Disk Provisioned</span><span class="v">${formatBytes(summary.allocatedDisk)}</span></div><div class="spec-row"><span class="k">Node Uptime</span><span class="v">${st?.uptime ? formatUptime(st.uptime) : "Host Online"}</span></div></div><div class="spec-box"><h4>${ico("lock")} Connection & Security</h4><div class="spec-row"><span class="k">Panel Node Name</span><span class="v">${esc(node.name)}</span></div><div class="spec-row"><span class="k">Proxmox Host Address</span><span class="v">${esc(node.host)}</span></div><div class="spec-row"><span class="k">API Port</span><span class="v">${node.port || 8006}</span></div><div class="spec-row"><span class="k">API Token ID</span><span class="v" style="font-family:'Space Grotesk',monospace">${esc(node.token_id)}</span></div><div class="spec-row"><span class="k">SSL Fingerprint</span><span class="v" style="font-size:10px;font-family:'Space Grotesk',monospace;max-width:200px;word-break:break-all">${esc(cluster.ssl_fingerprint || "Verified via Proxmox cluster")}</span></div><div class="spec-row"><span class="k">TLS Verification</span><span class="v">${node.tls_verify ? '<span style="color:var(--green)">Enabled (Strict)</span>' : '<span style="color:var(--yellow)">Disabled (Self-signed)</span>'}</span></div><div class="spec-row"><span class="k">Panel Node Status</span><span class="v">${node.enabled ? '<span style="color:var(--green)">Enabled</span>' : '<span style="color:var(--red)">Disabled</span>'}</span></div><div class="spec-row"><span class="k">Total Network Adapters</span><span class="v">${net.length} NICs detected</span></div><div class="spec-row"><span class="k">Added to Panel</span><span class="v">${esc(node.created_at)}</span></div></div></div>`;
 }

@@ -25,12 +25,35 @@ const { Server } = require("socket.io");
 const readline = require("readline");
 const WebSocket = require("ws");
 
+function isAllowedSameOrigin(originHeader, req) {
+  if (!originHeader) return true; // Non-browser / server-side WebSocket or CLI client
+  try {
+    const parsedOrigin = new URL(String(originHeader));
+    const originHost = parsedOrigin.host.toLowerCase();
+    const hostHdr = String(req?.headers?.host || "").toLowerCase();
+    const fwdHostHdr = String(req?.headers?.["x-forwarded-host"] || "").split(",")[0].trim().toLowerCase();
+    const extraAllowed = String(process.env.ALLOWED_ORIGINS || "")
+      .split(",")
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (hostHdr && originHost === hostHdr) return true;
+    if (fwdHostHdr && originHost === fwdHostHdr) return true;
+    if (extraAllowed.some(allowed => allowed === originHost || allowed === parsedOrigin.origin.toLowerCase())) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
+  allowRequest: (req, callback) => {
+    const ok = isAllowedSameOrigin(req.headers.origin, req);
+    if (!ok) {
+      return callback("Cross-origin Socket.IO connection denied", false);
+    }
+    callback(null, true);
   },
   transports: ["websocket", "polling"]
 });
@@ -70,7 +93,7 @@ function generateOtpCode() {
 }
 
 function hashOtpCode(code) {
-  const secret = process.env.ENCRYPTION_KEY || SESSION_SECRET || "alpm_2fa_secure_key_fallback";
+  const secret = process.env.ENCRYPTION_KEY || SESSION_SECRET;
   return crypto.createHmac("sha256", secret).update(String(code).trim()).digest("hex");
 }
 
@@ -105,7 +128,7 @@ function generateBackupCodes(count = 10) {
 
 function hashBackupCode(code, userUuid = "") {
   const normalized = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const secret = process.env.ENCRYPTION_KEY || SESSION_SECRET || "alpm_backup_code_secret";
+  const secret = process.env.ENCRYPTION_KEY || SESSION_SECRET;
   return crypto.createHmac("sha256", secret).update(`${normalized}:${userUuid}`).digest("hex");
 }
 
@@ -578,6 +601,9 @@ for (const sql of serverExtraCols) {
 
 try { db.exec("CREATE INDEX IF NOT EXISTS idx_servers_expires ON servers(expires_at)"); } catch (e) {}
 try { db.exec("CREATE INDEX IF NOT EXISTS idx_servers_suspended ON servers(is_suspended)"); } catch (e) {}
+try { db.exec("CREATE INDEX IF NOT EXISTS idx_servers_node_id ON servers(node_id)"); } catch (e) {}
+try { db.exec("CREATE INDEX IF NOT EXISTS idx_servers_node_vmid ON servers(node_id, vmid)"); } catch (e) {}
+try { db.exec("CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id, id DESC)"); } catch (e) {}
 
 // Dynamic column additions for vm_templates (Default duration)
 try {
@@ -871,13 +897,14 @@ app.use((req, res, next) => {
 
   // Explicit allowed public static assets:
   const isXtermAsset = /^\/(xterm|xterm-addon-fit)\/(css|lib)\/[a-zA-Z0-9_\-.]+\.(css|js|map)$/i.test(normalized);
+  const isNovncAsset = /^\/novnc\/(core|vendor)\/[a-zA-Z0-9_\-./]+\.(js|mjs|css|map)$/i.test(normalized) && !normalized.includes("..");
   const isAllowedUpload = /^\/uploads\/(avatars\/|backgrounds\/)?[a-zA-Z0-9_\-.]+\.(png|jpg|jpeg|gif|webp|svg|ico|mp4|webm)$/i.test(normalized);
   const isApiRoute = normalized.startsWith("/api/");
   const isFavicon = normalized === "/favicon.ico";
   const isRootOrHtml = normalized === "/" || normalized === "/index.html";
   const isPublicSeoAsset = ["/robots.txt", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/.well-known/ai-plugin.json"].includes(normalized);
 
-  if (!isXtermAsset && !isAllowedUpload && !isApiRoute && !isFavicon && !isRootOrHtml && !isPublicSeoAsset) {
+  if (!isXtermAsset && !isNovncAsset && !isAllowedUpload && !isApiRoute && !isFavicon && !isRootOrHtml && !isPublicSeoAsset) {
     if (forbiddenExtRegex.test(normalized) || forbiddenNamesRegex.test(normalized) || normalized.startsWith("/.")) {
       if (typeof audit === "function") {
         try { audit(req.session?.user?.id || null, "security.sensitive_file_blocked", `Blocked request to sensitive file/dir: ${req.path}`, req); } catch {}
@@ -908,10 +935,15 @@ app.use(helmet({
       imgSrc: ["'self'", "data:", "blob:", "https:", "http:"],
       mediaSrc: ["'self'", "data:", "blob:", "https:", "http:"],
       connectSrc: ["'self'", "ws:", "wss:", "https:", "http:", "https://cloudflareinsights.com"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"]
     }
   },
+  referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+  crossOriginOpenerPolicy: { policy: "same-origin" },
+  xFrameOptions: { action: "deny" },
   crossOriginEmbedderPolicy: false
 }));
 app.use(express.json({ limit: "15mb" }));
@@ -922,6 +954,8 @@ app.use("/uploads", express.static(UPLOADS_DIR, {
   fallthrough: false,
   setHeaders: (res) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
     res.setHeader("Cache-Control", "public, max-age=86400");
   }
 }));
@@ -935,6 +969,8 @@ const xtermStaticOptions = {
 app.use("/xterm/css", express.static(path.join(__dirname, "node_modules", "xterm", "css"), xtermStaticOptions));
 app.use("/xterm/lib", express.static(path.join(__dirname, "node_modules", "xterm", "lib"), xtermStaticOptions));
 app.use("/xterm-addon-fit/lib", express.static(path.join(__dirname, "node_modules", "xterm-addon-fit", "lib"), xtermStaticOptions));
+app.use("/novnc/core", express.static(path.join(__dirname, "node_modules", "@novnc", "novnc", "core"), xtermStaticOptions));
+app.use("/novnc/vendor", express.static(path.join(__dirname, "node_modules", "@novnc", "novnc", "vendor"), xtermStaticOptions));
 
 const sessionMiddleware = session({
   name: "atyro.sid",
@@ -1118,12 +1154,58 @@ const passwordResetLimiter = rateLimit({
 
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  limit: 180,
+  limit: 240,
   standardHeaders: "draft-7",
   legacyHeaders: false,
-  skip: (req) => Boolean(extractApiKey(req))
+  skip: (req) => Boolean(extractApiKey(req)) || req.path === "/health"
 });
 app.use("/api", apiLimiter);
+
+const consoleRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 35,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Too many console session requests. Please wait a moment before reconnecting." }
+});
+
+function validateUploadedImageBuffer(ext, buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) {
+    return "Empty or corrupted image file.";
+  }
+  if (ext === "png") {
+    const sig = buffer.subarray(0, 8);
+    if (!sig.equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+      return "Uploaded file does not match a valid PNG signature.";
+    }
+  } else if (ext === "jpg" || ext === "jpeg") {
+    if (buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) {
+      return "Uploaded file does not match a valid JPEG signature.";
+    }
+  } else if (ext === "gif") {
+    const hdr = buffer.subarray(0, 6).toString("ascii");
+    if (hdr !== "GIF87a" && hdr !== "GIF89a") {
+      return "Uploaded file does not match a valid GIF signature.";
+    }
+  } else if (ext === "webp") {
+    if (buffer.length < 12 || buffer.subarray(0, 4).toString("ascii") !== "RIFF" || buffer.subarray(8, 12).toString("ascii") !== "WEBP") {
+      return "Uploaded file does not match a valid WEBP signature.";
+    }
+  } else if (ext === "ico") {
+    if (buffer[0] !== 0x00 || buffer[1] !== 0x00 || (buffer[2] !== 0x01 && buffer[2] !== 0x02) || buffer[3] !== 0x00) {
+      return "Uploaded file does not match a valid ICO signature.";
+    }
+  } else if (ext === "svg") {
+    const svgText = buffer.toString("utf8");
+    if (!/<svg[\s>]/i.test(svgText)) {
+      return "Uploaded SVG does not contain a valid <svg> element.";
+    }
+    if (/<(script|foreignObject|iframe|object|embed|applet|meta|link)\b|on[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text\/html/i.test(svgText)) {
+      return "Security violation: Executable scripts or unsafe elements are strictly prohibited in SVG uploads.";
+    }
+  }
+  return null;
+}
 
 function audit(userId, action, detail, req) {
   let ip = (req?.ip || "").trim();
@@ -1528,20 +1610,55 @@ function buildNodeBaseUrl(node, overridePort = null, useWs = false) {
   return `${proto}://${hostPart}${portSuffix}/api2/json`;
 }
 
+const pveHttpsAgentPool = new Map();
+const clusterVmCache = new Map();     // nodeId -> { ts, data, forbidden }
+const clusterVmInflight = new Map();  // nodeId -> Promise
+const pvePrimaryNodeCache = new Map(); // nodeId -> { ts, pveNode, nodesList }
+
+function invalidateNodeVmCache(nodeId) {
+  if (nodeId) {
+    clusterVmCache.delete(Number(nodeId));
+    pvePrimaryNodeCache.delete(Number(nodeId));
+  } else {
+    clusterVmCache.clear();
+    pvePrimaryNodeCache.clear();
+  }
+}
+
+function getNodeHttpsAgent(node, opts = {}) {
+  const host = String(node.host || "").trim();
+  const port = Number(opts.port || node.port || 8006);
+  const rejectUnauthorized = !!node.tls_verify;
+  const family = opts.family || 0;
+  const key = `${host}:${port}:${rejectUnauthorized ? 1 : 0}:${family}`;
+  let agent = pveHttpsAgentPool.get(key);
+  if (!agent) {
+    const isIp = net.isIP(host) !== 0;
+    const agentOpts = {
+      keepAlive: true,
+      keepAliveMsecs: 15000,
+      maxSockets: 24,
+      maxFreeSockets: 8,
+      timeout: 30000,
+      rejectUnauthorized,
+      autoSelectFamily: true,
+      autoSelectFamilyAttemptTimeout: 800
+    };
+    if (!isIp && host) agentOpts.servername = host;
+    if (opts.family) {
+      agentOpts.family = opts.family;
+      if (opts.family === 4) agentOpts.lookup = lookupIpv4Fallback;
+    }
+    agent = new https.Agent(agentOpts);
+    if (pveHttpsAgentPool.size > 128) pveHttpsAgentPool.clear();
+    pveHttpsAgentPool.set(key, agent);
+  }
+  return agent;
+}
+
 function nodeClient(node, opts = {}) {
   const tokenSecret = decrypt(node.token_secret_enc);
   const baseURL = buildNodeBaseUrl(node, opts.port, false);
-  const isIp = net.isIP(String(node.host || "")) !== 0;
-  const agentOpts = {
-    rejectUnauthorized: !!node.tls_verify,
-    autoSelectFamily: true,
-    autoSelectFamilyAttemptTimeout: 800
-  };
-  if (!isIp && node.host) agentOpts.servername = node.host;
-  if (opts.family) {
-    agentOpts.family = opts.family;
-    if (opts.family === 4) agentOpts.lookup = lookupIpv4Fallback;
-  }
 
   return axios.create({
     baseURL,
@@ -1551,8 +1668,61 @@ function nodeClient(node, opts = {}) {
       Accept: "application/json",
       "User-Agent": "ALPM-Proxmox-Panel/2.0"
     },
-    httpsAgent: new https.Agent(agentOpts)
+    httpsAgent: getNodeHttpsAgent(node, opts)
   });
+}
+
+async function getNodeClusterVmsCached(node, opts = {}) {
+  if (!node || !node.id || !node.enabled) return { ok: false, items: [], forbidden: false };
+  const ttlMs = Number(opts.ttlMs ?? 4500);
+  const cached = clusterVmCache.get(node.id);
+  if (!opts.forceRefresh && cached && (Date.now() - cached.ts) < ttlMs) {
+    return { ok: !cached.forbidden, items: cached.data, forbidden: Boolean(cached.forbidden), cached: true };
+  }
+  if (clusterVmInflight.has(node.id)) {
+    return await clusterVmInflight.get(node.id);
+  }
+
+  // If this node was recently marked offline, probe with tight timeout so dashboard never stalls
+  const health = nodeHealthState.get(node.id);
+  const recentlyOffline = health && health.status === "offline" && (Date.now() - health.updatedAt) < 25000;
+  const reqTimeout = opts.timeout || (recentlyOffline ? 2500 : 6000);
+
+  const p = (async () => {
+    try {
+      const list = await pve(node, "GET", "/cluster/resources?type=vm", undefined, {
+        timeout: reqTimeout,
+        skipHealthAlert: Boolean(opts.skipHealthAlert)
+      });
+      const items = Array.isArray(list) ? list : [];
+      clusterVmCache.set(node.id, { ts: Date.now(), data: items, forbidden: false });
+      return { ok: true, items, forbidden: false, cached: false };
+    } catch (err) {
+      const forbidden = err?.status === 403 || /permission/i.test(String(err?.message || ""));
+      if (forbidden) {
+        clusterVmCache.set(node.id, { ts: Date.now(), data: [], forbidden: true });
+      }
+      return { ok: false, items: [], forbidden, error: err };
+    } finally {
+      clusterVmInflight.delete(node.id);
+    }
+  })();
+
+  clusterVmInflight.set(node.id, p);
+  return await p;
+}
+
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (idx < items.length) {
+      const cur = idx++;
+      results[cur] = await worker(items[cur], cur);
+    }
+  });
+  await Promise.all(workers);
+  return results;
 }
 
 function isTimeoutError(err) {
@@ -1890,23 +2060,23 @@ async function ensureServerPveNode(server, node) {
     return server.pve_node;
   }
   try {
-    const all = await pve(node, "GET", "/cluster/resources?type=vm");
-    const found = Array.isArray(all) ? all.find(x => Number(x.vmid) === Number(server.vmid)) : null;
+    const resCluster = await getNodeClusterVmsCached(node, { timeout: 6000 });
+    const found = resCluster.ok ? resCluster.items.find(x => Number(x.vmid) === Number(server.vmid)) : null;
     if (found && found.node) {
       server.pve_node = found.node;
-      db.prepare("UPDATE servers SET pve_node=? WHERE id=?").run(found.node, server.id);
+      try { db.prepare("UPDATE servers SET pve_node=? WHERE id=?").run(found.node, server.id); } catch (_) {}
       return found.node;
     }
   } catch {}
 
   try {
-    const nodesList = await pve(node, "GET", "/nodes");
+    const nodesList = await pve(node, "GET", "/nodes", undefined, { timeout: 6000 });
     if (Array.isArray(nodesList)) {
       for (const n of nodesList) {
         try {
-          await pve(node, "GET", `/nodes/${encodeURIComponent(n.node)}/${server.type}/${server.vmid}/status/current`);
+          await pve(node, "GET", `/nodes/${encodeURIComponent(n.node)}/${server.type}/${server.vmid}/status/current`, undefined, { timeout: 5000 });
           server.pve_node = n.node;
-          db.prepare("UPDATE servers SET pve_node=? WHERE id=?").run(n.node, server.id);
+          try { db.prepare("UPDATE servers SET pve_node=? WHERE id=?").run(n.node, server.id); } catch (_) {}
           return n.node;
         } catch {}
       }
@@ -2094,7 +2264,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res, next) => {
       }
 
       if (discordId) {
-        const clientIp = (req.headers["x-forwarded-for"]?.split(",")[0] || req.ip || req.socket.remoteAddress || "").trim();
+        const clientIp = String(req.ip || req.socket?.remoteAddress || "").trim();
         const otpCode = discord2fa.generateOtpCode();
         const otpHash = discord2fa.hashOtpCode(otpCode);
         const challengeToken = crypto.randomUUID();
@@ -2887,9 +3057,9 @@ app.get("/api/user/profile", requireAuth, async (req, res, next) => {
       try {
         const node = getNode(nId);
         if (node && node.enabled) {
-          const list = await pve(node, "GET", "/cluster/resources?type=vm");
-          if (Array.isArray(list)) {
-            for (const item of list) {
+          const clusterRes = await getNodeClusterVmsCached(node, { timeout: 5500 });
+          if (clusterRes.ok) {
+            for (const item of clusterRes.items) {
               const st = item.status || "stopped";
               pveVmMap.set(`${nId}_${item.vmid}`, st);
               pveVmMap.set(Number(item.vmid), st);
@@ -3051,6 +3221,11 @@ app.post("/api/user/avatar/upload", requireAuth, (req, res) => {
     if (buffer.length > 5 * 1024 * 1024) {
       return res.status(400).json({ error: "Image file exceeds maximum 5MB size limit." });
     }
+    const imgErr = validateUploadedImageBuffer(ext, buffer);
+    if (imgErr) {
+      if (imgErr.includes("Security violation")) audit(req.user.id, "security.unsafe_upload_blocked", `Blocked unsafe avatar upload (${ext})`, req);
+      return res.status(400).json({ error: imgErr });
+    }
 
     const avatarDir = path.join(UPLOADS_DIR, "avatars");
     if (!fs.existsSync(avatarDir)) fs.mkdirSync(avatarDir, { recursive: true });
@@ -3076,33 +3251,81 @@ app.get("/api/dashboard", requireAuth, async (req, res, next) => {
       : db.prepare("SELECT s.*,n.name AS node_name FROM servers s JOIN nodes n ON n.id=s.node_id WHERE s.user_id=? ORDER BY s.id DESC").all(req.user.id);
     const counts = { total: rows.length, qemu: rows.filter(x => x.type === "qemu").length, lxc: rows.filter(x => x.type === "lxc").length };
 
-    // Fetch live status for each assigned server in parallel
+    if (!rows.length) {
+      return res.json({ counts, servers: [] });
+    }
+
+    // Batch 1 request per unique enabled node instead of N per-VM requests
     const nodeMap = new Map();
-    await Promise.allSettled(rows.map(async (s) => {
+    const clusterVmByKey = new Map();
+    const forbiddenNodes = new Set();
+    const downNodes = new Set();
+    const uniqueNodeIds = [...new Set(rows.map(r => r.node_id))];
+
+    await Promise.allSettled(uniqueNodeIds.map(async (nId) => {
+      let node;
+      try {
+        node = getNode(nId);
+      } catch {
+        downNodes.add(nId);
+        return;
+      }
+      nodeMap.set(nId, node);
+      const clusterRes = await getNodeClusterVmsCached(node, { timeout: 6000 });
+      if (clusterRes.ok) {
+        for (const item of clusterRes.items) {
+          clusterVmByKey.set(`${nId}:${Number(item.vmid)}`, item);
+        }
+      } else if (clusterRes.forbidden) {
+        forbiddenNodes.add(nId);
+      } else {
+        downNodes.add(nId);
+      }
+    }));
+
+    const fallbackServers = [];
+    for (const s of rows) {
       s.status = "unknown";
       s.uptime = 0;
       s.cpu = 0;
       s.mem = 0;
       s.maxmem = 0;
-      try {
-        let node = nodeMap.get(s.node_id);
-        if (!node) {
-          node = getNode(s.node_id);
-          nodeMap.set(s.node_id, node);
+      const vmItem = clusterVmByKey.get(`${s.node_id}:${Number(s.vmid)}`);
+      if (vmItem) {
+        s.status = vmItem.status || "unknown";
+        s.uptime = vmItem.uptime || 0;
+        s.cpu = vmItem.cpu || 0;
+        s.mem = vmItem.mem || 0;
+        s.maxmem = vmItem.maxmem || 0;
+        if (vmItem.node && vmItem.node !== s.pve_node) {
+          s.pve_node = vmItem.node;
+          try { db.prepare("UPDATE servers SET pve_node=? WHERE id=?").run(vmItem.node, s.id); } catch (_) {}
         }
-        await ensureServerPveNode(s, node);
-        const st = await pve(node, "GET", serverEndpoint(s, "/status/current"));
-        if (st && st.status) {
-          s.status = st.status;
-          s.uptime = st.uptime || 0;
-          s.cpu = st.cpu || 0;
-          s.mem = st.mem || 0;
-          s.maxmem = st.maxmem || 0;
-        }
-      } catch (err) {
-        s.status = "unknown";
+      } else if (!downNodes.has(s.node_id) && (forbiddenNodes.has(s.node_id) || nodeMap.has(s.node_id))) {
+        fallbackServers.push(s);
       }
-    }));
+    }
+
+    // Bounded-concurrency fallback ONLY for VMs omitted from cluster/resources (e.g. scoped API tokens)
+    if (fallbackServers.length > 0 && fallbackServers.length <= 24) {
+      await runWithConcurrency(fallbackServers, 6, async (s) => {
+        try {
+          const node = nodeMap.get(s.node_id);
+          if (!node) return;
+          await ensureServerPveNode(s, node);
+          const st = await pve(node, "GET", serverEndpoint(s, "/status/current"), undefined, { timeout: 5000 });
+          if (st && st.status) {
+            s.status = st.status;
+            s.uptime = st.uptime || 0;
+            s.cpu = st.cpu || 0;
+            s.mem = st.mem || 0;
+            s.maxmem = st.maxmem || 0;
+          }
+        } catch {
+          s.status = "unknown";
+        }
+      });
+    }
 
     const enrichedRows = rows.map(s => enrichServerExpiry(s));
     res.json({ counts, servers: enrichedRows });
@@ -3152,7 +3375,7 @@ function cleanConsoleSessions() {
   }
 }
 
-app.post("/api/servers/:id/termproxy", requireAuth, async (req, res, next) => {
+app.post("/api/servers/:id/termproxy", requireAuth, consoleRateLimiter, async (req, res, next) => {
   try {
     const s = ownedServer(req, Number(req.params.id));
     if (req.user.role !== "admin" && s.is_suspended) {
@@ -3188,6 +3411,85 @@ app.post("/api/servers/:id/termproxy", requireAuth, async (req, res, next) => {
     res.json({
       ok: true,
       sessionId,
+      name: s.name,
+      vmid: s.vmid,
+      type: s.type,
+      pveNode,
+      status: vmStatus
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Active one-time VNC proxy sessions (cleaned automatically after 90s)
+const activeVncSessions = new Map();
+
+function cleanVncSessions() {
+  const now = Date.now();
+  for (const [id, sess] of activeVncSessions.entries()) {
+    if (now - sess.createdAt > 90000) {
+      activeVncSessions.delete(id);
+    }
+  }
+}
+
+app.post("/api/servers/:id/vncproxy", requireAuth, consoleRateLimiter, async (req, res, next) => {
+  try {
+    const s = ownedServer(req, Number(req.params.id));
+    if (s.status === "suspended" && req.user.role !== "admin") {
+      return res.status(403).json({ error: "VPS is suspended. Graphical VNC Console is disabled." });
+    }
+    const node = getNode(s.node_id);
+    await ensureServerPveNode(s, node);
+    const pveNode = s.pve_node || s.node_name;
+
+    let vmStatus = "unknown";
+    try {
+      const curr = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}/status/current`);
+      vmStatus = curr?.status || "unknown";
+    } catch (_) {}
+
+    if (s.type === "qemu" && vmStatus === "stopped") {
+      return res.status(400).json({ error: "Virtual machine is stopped. Please start the VPS first before opening Graphical VNC Console." });
+    }
+
+    const vncEndpoint = `/nodes/${encodeURIComponent(pveNode)}/${s.type}/${s.vmid}/vncproxy`;
+    let pveData;
+    if (s.type === "qemu") {
+      try {
+        pveData = await pve(node, "POST", vncEndpoint, { websocket: 1, "generate-password": 1 });
+      } catch (err) {
+        // Older Proxmox builds may reject generate-password; retry with plain websocket ticket
+        if (!/generate-password|parameter/i.test(String(err?.message || ""))) throw err;
+        pveData = await pve(node, "POST", vncEndpoint, { websocket: 1 });
+      }
+    } else {
+      pveData = await pve(node, "POST", vncEndpoint, { websocket: 1 });
+    }
+
+    if (!pveData || !pveData.port || !pveData.ticket) {
+      throw new Error("Proxmox did not return valid VNC proxy credentials.");
+    }
+
+    cleanVncSessions();
+    const sessionId = crypto.randomBytes(24).toString("hex");
+    activeVncSessions.set(sessionId, {
+      server: s,
+      node,
+      pveNode,
+      pveData,
+      userId: req.user.id,
+      userRole: req.user.role,
+      createdAt: Date.now()
+    });
+
+    audit(req.user.id, "VNC_CONSOLE_OPEN", `Opened graphical VNC console for ${s.type} #${s.vmid} (${s.name})`, req);
+
+    res.json({
+      ok: true,
+      sessionId,
+      password: pveData.password || pveData.ticket,
       name: s.name,
       vmid: s.vmid,
       type: s.type,
@@ -5487,6 +5789,11 @@ app.post("/api/admin/settings/upload", requireAuth, requireAdmin, (req, res) => 
     if (buffer.length > 8 * 1024 * 1024) {
       return res.status(400).json({ error: "Image file exceeds maximum allowed size of 8 MB." });
     }
+    const imgErr = validateUploadedImageBuffer(ext, buffer);
+    if (imgErr) {
+      if (imgErr.includes("Security violation")) audit(req.user.id, "security.unsafe_upload_blocked", `Blocked unsafe settings image upload (${ext})`, req);
+      return res.status(400).json({ error: imgErr });
+    }
 
     const safeType = ["icon", "favicon", "og_image"].includes(type) ? type : "asset";
     const outFilename = `${safeType}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}.${ext}`;
@@ -5762,6 +6069,7 @@ async function updateNodeHandler(req, res, next) {
     if (bodyKeys.length === 1 && typeof req.body.enabled !== "undefined") {
       const enabledVal = req.body.enabled === true || req.body.enabled === 1 ? 1 : 0;
       db.prepare("UPDATE nodes SET enabled=? WHERE id=?").run(enabledVal, id);
+      invalidateNodeVmCache(id);
       audit(req.user.id, "node_toggle", `Node ${id} (${node.name}) enabled=${enabledVal}`, req);
       return res.json({ ok: true, message: `Node ${enabledVal ? "enabled" : "disabled"}.` });
     }
@@ -5800,6 +6108,7 @@ async function updateNodeHandler(req, res, next) {
     `).run(name, normalized.host, finalPort, tokenId, tokenSecretEnc, tlsVerify, enabled, id);
 
     markNodeOnline({ ...updatedNode, id, port: finalPort });
+    invalidateNodeVmCache(id);
 
     audit(req.user.id, "node_update", `Node ${id} (${name}) -> ${normalized.host}:${finalPort}`, req);
     const baseMsg = finalPort !== requestedPort
@@ -5825,9 +6134,94 @@ app.delete("/api/admin/nodes/:id", requireAuth, requireAdmin, (req, res, next) =
       return res.status(409).json({ error: `Cannot delete node: ${count} assigned VPS record(s) are linked to this node. Please delete or reassign them first.` });
     }
     db.prepare("DELETE FROM nodes WHERE id=?").run(id);
+    invalidateNodeVmCache(id);
     audit(req.user.id, "node_delete", `Node ${id} (${node.name})`, req);
     res.json({ ok: true, message: `Node "${node.name}" deleted successfully.` });
   } catch (e) { next(e); }
+});
+
+// Active one-time Proxmox node root shell sessions (60s TTL, admin-only)
+const activeNodeShellSessions = new Map();
+
+function cleanNodeShellSessions() {
+  const now = Date.now();
+  for (const [id, sess] of activeNodeShellSessions.entries()) {
+    if (now - sess.createdAt > 60000) {
+      activeNodeShellSessions.delete(id);
+    }
+  }
+}
+
+app.post("/api/admin/nodes/:id/shell", requireAuth, requireAdmin, consoleRateLimiter, async (req, res, next) => {
+  try {
+    if (req.apiKey) {
+      return res.status(403).json({ error: "API keys cannot open interactive Proxmox node root shells. Sign in as an Administrator in the panel." });
+    }
+    const id = Number(req.params.id);
+    const node = db.prepare("SELECT * FROM nodes WHERE id=?").get(id);
+    if (!node) return res.status(404).json({ error: "Node not found." });
+    if (!node.enabled) return res.status(400).json({ error: "Proxmox node is disabled. Enable the node first to launch Root Shell." });
+
+    let pveNode = String(req.body?.pveNode || "").trim();
+    if (!pveNode) {
+      const cached = pvePrimaryNodeCache.get(id);
+      if (cached?.pveNode) {
+        pveNode = cached.pveNode;
+      } else {
+        try {
+          const nodesList = await pve(node, "GET", "/nodes", undefined, { timeout: 8000 });
+          if (Array.isArray(nodesList) && nodesList[0]?.node) {
+            pveNode = nodesList[0].node;
+            pvePrimaryNodeCache.set(id, { ts: Date.now(), pveNode, nodesList });
+          }
+        } catch (_) {}
+      }
+    }
+    if (!pveNode) {
+      pveNode = node.name.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    }
+
+    let pveData;
+    try {
+      pveData = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/termproxy`, undefined, { timeout: 10000 });
+    } catch (err) {
+      const msg = String(err?.message || "");
+      if (/permission|Sys\.Console|403/i.test(msg)) {
+        return res.status(403).json({
+          error: `Proxmox rejected Node Shell access on "${pveNode}": API token "${node.token_id}" needs Sys.Console permission (e.g. Administrator role or root@pam ACL on '/').`
+        });
+      }
+      throw err;
+    }
+
+    if (!pveData || !pveData.port || !pveData.ticket || !pveData.user) {
+      throw new Error("Proxmox did not return valid node termproxy credentials.");
+    }
+
+    cleanNodeShellSessions();
+    const sessionId = crypto.randomBytes(24).toString("hex");
+    activeNodeShellSessions.set(sessionId, {
+      isNodeShell: true,
+      node,
+      pveNode,
+      pveData,
+      userId: req.user.id,
+      userRole: "admin",
+      createdAt: Date.now()
+    });
+
+    audit(req.user.id, "NODE_SHELL_OPEN", `Opened Proxmox host root shell on node #${id} (${node.name} / ${pveNode})`, req);
+
+    res.json({
+      ok: true,
+      sessionId,
+      nodeId: node.id,
+      nodeName: node.name,
+      pveNode
+    });
+  } catch (e) {
+    next(e);
+  }
 });
 
 app.get("/api/admin/nodes/:id/details", requireAuth, requireAdmin, async (req, res, next) => {
@@ -5836,30 +6230,37 @@ app.get("/api/admin/nodes/:id/details", requireAuth, requireAdmin, async (req, r
     const node = db.prepare("SELECT id, name, host, port, token_id, tls_verify, enabled, created_at, token_secret_enc FROM nodes WHERE id=?").get(id);
     if (!node) return res.status(404).json({ error: "Node not found." });
 
-    // 1. Resolve internal PVE node name
+    // 1. Resolve internal PVE node name (with short in-memory cache)
     let pveNode = "";
     let pveNodesList = [];
-    try {
-      const nodesData = await pve(node, "GET", "/nodes");
-      if (Array.isArray(nodesData)) {
-        pveNodesList = nodesData;
-        pveNode = nodesData[0]?.node || "";
+    const cachedNodeMeta = pvePrimaryNodeCache.get(id);
+    if (cachedNodeMeta && (Date.now() - cachedNodeMeta.ts) < 60000) {
+      pveNode = cachedNodeMeta.pveNode;
+      pveNodesList = cachedNodeMeta.nodesList;
+    } else {
+      try {
+        const nodesData = await pve(node, "GET", "/nodes", undefined, { timeout: 8000 });
+        if (Array.isArray(nodesData)) {
+          pveNodesList = nodesData;
+          pveNode = nodesData[0]?.node || "";
+          pvePrimaryNodeCache.set(id, { ts: Date.now(), pveNode, nodesList: pveNodesList });
+        }
+      } catch (err) {
+        console.warn("Could not query /nodes:", err.message);
       }
-    } catch (err) {
-      console.warn("Could not query /nodes:", err.message);
     }
     if (!pveNode) {
       pveNode = node.name.toLowerCase().replace(/[^a-z0-9_-]/g, "");
     }
 
-    // 2. Query node status, version, network, storage, VMs, and rrd in parallel
+    // 2. Query node status, version, network, storage, VMs (cached), and rrd in parallel with bounded timeouts
     const [verResult, statusResult, netResult, storageResult, vmResult, rrdResult] = await Promise.allSettled([
-      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/version`).catch(() => pve(node, "GET", "/version")),
-      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/status`),
-      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/network`),
-      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/storage`).catch(() => pve(node, "GET", "/storage")),
-      pve(node, "GET", "/cluster/resources?type=vm"),
-      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/rrddata?timeframe=hour`)
+      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/version`, undefined, { timeout: 8000 }).catch(() => pve(node, "GET", "/version", undefined, { timeout: 8000 })),
+      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/status`, undefined, { timeout: 8000 }),
+      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/network`, undefined, { timeout: 8000 }),
+      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/storage`, undefined, { timeout: 8000 }).catch(() => pve(node, "GET", "/storage", undefined, { timeout: 8000 })),
+      getNodeClusterVmsCached(node, { timeout: 8000 }).then(r => (r.ok ? r.items : [])),
+      pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/rrddata?timeframe=hour`, undefined, { timeout: 6000 })
     ]);
 
     const version = verResult.status === "fulfilled" ? verResult.value : null;
@@ -9718,13 +10119,13 @@ async function pollLiveMetrics() {
 
     if (!allServers.length) return;
 
-    // 1. Fetch /cluster/resources?type=vm for each node in parallel
+    // 1. Fetch /cluster/resources?type=vm for each node in parallel (using short-TTL cache & fast offline fail)
     const pveVmMap = new Map();
     await Promise.allSettled(nodes.map(async (n) => {
       try {
-        const list = await pve(n, "GET", "/cluster/resources?type=vm");
-        if (Array.isArray(list)) {
-          for (const item of list) {
+        const resCluster = await getNodeClusterVmsCached(n, { timeout: 5500, ttlMs: 3500 });
+        if (resCluster.ok) {
+          for (const item of resCluster.items) {
             pveVmMap.set(Number(item.vmid), item);
           }
         }
@@ -9901,9 +10302,9 @@ async function sendImmediateBatchStats(targetSocket) {
     const pveVmMap = new Map();
     await Promise.allSettled(nodes.map(async (n) => {
       try {
-        const list = await pve(n, "GET", "/cluster/resources?type=vm");
-        if (Array.isArray(list)) {
-          for (const item of list) pveVmMap.set(Number(item.vmid), item);
+        const resCluster = await getNodeClusterVmsCached(n, { timeout: 5500 });
+        if (resCluster.ok) {
+          for (const item of resCluster.items) pveVmMap.set(Number(item.vmid), item);
         }
       } catch (e) {}
     }));
@@ -9970,7 +10371,8 @@ async function pollClusterTasks() {
 }
 
 function notifyVpsChanged(serverId, action = "action") {
-  const row = db.prepare("SELECT user_id FROM servers WHERE id=?").get(serverId);
+  const row = db.prepare("SELECT user_id, node_id FROM servers WHERE id=?").get(serverId);
+  if (row && row.node_id) invalidateNodeVmCache(row.node_id);
   const payload = { serverId, action, timestamp: Date.now() };
   io.to("admins").emit("vps:status_changed", payload);
   if (row && row.user_id) {
@@ -10146,15 +10548,159 @@ async function checkExpiredServers() {
   }
 }
 
+function buildPveWsTarget(sessionData) {
+  const { server: vps, node, pveNode, pveData, isNodeShell } = sessionData;
+  const tokenSecret = decrypt(node.token_secret_enc);
+  const query = `port=${encodeURIComponent(pveData.port)}&vncticket=${encodeURIComponent(pveData.ticket)}`;
+  const pvePath = isNodeShell
+    ? `/nodes/${encodeURIComponent(pveNode)}/vncwebsocket?${query}`
+    : `/nodes/${encodeURIComponent(pveNode)}/${vps.type}/${vps.vmid}/vncwebsocket?${query}`;
+  const pveWsUrl = `${buildNodeBaseUrl(node, null, true)}${pvePath}`;
+  const wsOpts = {
+    headers: {
+      Authorization: `PVEAPIToken=${node.token_id}=${tokenSecret}`,
+      "User-Agent": "ALPM-Proxmox-Panel/2.0"
+    },
+    rejectUnauthorized: Boolean(node.tls_verify),
+    autoSelectFamily: true,
+    autoSelectFamilyAttemptTimeout: 800,
+    handshakeTimeout: 15000
+  };
+  if (node.host && net.isIP(String(node.host)) === 0) {
+    wsOpts.servername = node.host;
+  }
+  return { pveWsUrl, wsOpts, vps };
+}
+
+function bridgeTermProxySession(clientWs, sessionData, targetLabel) {
+  const { pveData } = sessionData;
+  const { pveWsUrl, wsOpts } = buildPveWsTarget(sessionData);
+  const pveWs = new WebSocket(pveWsUrl, wsOpts);
+
+  let handshaken = false;
+  let keepAliveTimer = null;
+  const earlyQueue = [];
+
+  pveWs.on("open", () => {
+    pveWs.send(`${pveData.user}:${pveData.ticket}\n`);
+    keepAliveTimer = setInterval(() => {
+      if (pveWs.readyState === WebSocket.OPEN && handshaken) {
+        try { pveWs.send("2"); } catch {}
+      }
+    }, 3000);
+  });
+
+  pveWs.on("message", (msg) => {
+    const str = msg.toString("utf8");
+    if (!handshaken && str.trim() === "OK") {
+      handshaken = true;
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify({ type: "status", status: "connected" }));
+      }
+      while (earlyQueue.length > 0) {
+        const item = earlyQueue.shift();
+        try {
+          if (pveWs.readyState === WebSocket.OPEN) pveWs.send(item);
+        } catch (_) {}
+      }
+      return;
+    }
+    if (clientWs.readyState === WebSocket.OPEN) {
+      clientWs.send(JSON.stringify({ type: "data", data: str }));
+    }
+  });
+
+  pveWs.on("error", (err) => {
+    console.error(`[Console Bridge] Proxmox WS error (${targetLabel}):`, err.message);
+    if (clientWs.readyState === WebSocket.OPEN) {
+      const msg = sessionData.userRole === "admin"
+        ? `Proxmox connection error: ${err.message}`
+        : "Terminal connection is temporarily unavailable. Please try again shortly.";
+      clientWs.send(JSON.stringify({ type: "error", message: msg }));
+    }
+  });
+
+  pveWs.on("close", () => {
+    if (keepAliveTimer) clearInterval(keepAliveTimer);
+    if (clientWs.readyState === WebSocket.OPEN) {
+      clientWs.send(JSON.stringify({ type: "status", status: "disconnected" }));
+      clientWs.close();
+    }
+  });
+
+  clientWs.on("message", (raw) => {
+    try {
+      const msg = JSON.parse(raw.toString("utf8"));
+      if (!pveWs) return;
+
+      let payload = null;
+      if (msg.type === "input" && typeof msg.data === "string") {
+        payload = `0:${Buffer.byteLength(msg.data, "utf8")}:${msg.data}`;
+      } else if (msg.type === "resize") {
+        const cols = Math.max(10, Math.min(500, Number(msg.cols) || 80));
+        const rows = Math.max(5, Math.min(200, Number(msg.rows) || 24));
+        payload = `1:${cols}:${rows}:`;
+      } else if (msg.type === "ping") {
+        if (handshaken && pveWs.readyState === WebSocket.OPEN) pveWs.send("2");
+        if (clientWs.readyState === WebSocket.OPEN) clientWs.send(JSON.stringify({ type: "pong" }));
+        return;
+      }
+
+      if (payload) {
+        if (!handshaken || pveWs.readyState !== WebSocket.OPEN) {
+          if (earlyQueue.length < 256) earlyQueue.push(payload);
+        } else {
+          pveWs.send(payload);
+        }
+      }
+    } catch (err) {
+      console.warn("[Console Bridge] Client message error:", err.message);
+    }
+  });
+
+  const cleanup = () => {
+    if (keepAliveTimer) clearInterval(keepAliveTimer);
+    if (pveWs && (pveWs.readyState === WebSocket.OPEN || pveWs.readyState === WebSocket.CONNECTING)) {
+      try { pveWs.close(); } catch {}
+    }
+  };
+
+  clientWs.on("close", cleanup);
+  clientWs.on("error", cleanup);
+}
+
 function setupConsoleWebSocket() {
   const wssConsole = new WebSocket.Server({ noServer: true });
+  const wssNodeShell = new WebSocket.Server({ noServer: true });
+  const wssVnc = new WebSocket.Server({
+    noServer: true,
+    handleProtocols: (protocols) => (protocols.has("binary") ? "binary" : (protocols.values().next().value || false))
+  });
 
   server.on("upgrade", (req, socket, head) => {
     try {
       const parsed = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+      const isPanelWs = parsed.pathname === "/ws/console" || parsed.pathname === "/ws/vnc" || parsed.pathname === "/ws/node-shell";
+      if (!isPanelWs) return;
+
+      if (!isAllowedSameOrigin(req.headers.origin, req)) {
+        try { audit(null, "security.ws_origin_blocked", `Blocked cross-origin WebSocket upgrade to ${parsed.pathname} from ${req.headers.origin}`, req); } catch {}
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+
       if (parsed.pathname === "/ws/console") {
         wssConsole.handleUpgrade(req, socket, head, (ws) => {
           wssConsole.emit("connection", ws, req);
+        });
+      } else if (parsed.pathname === "/ws/node-shell") {
+        wssNodeShell.handleUpgrade(req, socket, head, (ws) => {
+          wssNodeShell.emit("connection", ws, req);
+        });
+      } else if (parsed.pathname === "/ws/vnc") {
+        wssVnc.handleUpgrade(req, socket, head, (ws) => {
+          wssVnc.emit("connection", ws, req);
         });
       }
     } catch (err) {
@@ -10166,142 +10712,118 @@ function setupConsoleWebSocket() {
     try {
       const parsed = new URL(req.url, `http://${req.headers.host || "localhost"}`);
       const sessionId = parsed.searchParams.get("session");
-
       if (!sessionId || !activeConsoleSessions.has(sessionId)) {
         clientWs.send(JSON.stringify({ type: "error", message: "Console session invalid or expired. Please retry." }));
         clientWs.close(4401, "Unauthorized or expired session");
         return;
       }
-
       const sessionData = activeConsoleSessions.get(sessionId);
       activeConsoleSessions.delete(sessionId);
-
-      const { server: vps, node, pveNode, pveData } = sessionData;
-      const tokenSecret = decrypt(node.token_secret_enc);
-      const pveWsUrl = `${buildNodeBaseUrl(node, null, true)}/nodes/${encodeURIComponent(pveNode)}/${vps.type}/${vps.vmid}/vncwebsocket?port=${encodeURIComponent(pveData.port)}&vncticket=${encodeURIComponent(pveData.ticket)}`;
-      const wsOpts = {
-        headers: {
-          Authorization: `PVEAPIToken=${node.token_id}=${tokenSecret}`,
-          "User-Agent": "ALPM-Proxmox-Panel/2.0"
-        },
-        rejectUnauthorized: Boolean(node.tls_verify),
-        autoSelectFamily: true,
-        autoSelectFamilyAttemptTimeout: 800,
-        handshakeTimeout: 15000
-      };
-      if (node.host && net.isIP(String(node.host)) === 0) {
-        wsOpts.servername = node.host;
-      }
-
-      const pveWs = new WebSocket(pveWsUrl, wsOpts);
-
-      let handshaken = false;
-      let keepAliveTimer = null;
-      const earlyQueue = [];
-
-      pveWs.on("open", () => {
-        // Handshake: user:ticket\n
-        pveWs.send(`${pveData.user}:${pveData.ticket}\n`);
-
-        // Send keepalive ping to Proxmox every 3 seconds to keep TTY connection alive
-        keepAliveTimer = setInterval(() => {
-          if (pveWs.readyState === WebSocket.OPEN && handshaken) {
-            try { pveWs.send("2"); } catch {}
-          }
-        }, 3000);
-      });
-
-      pveWs.on("message", (msg) => {
-        const str = msg.toString("utf8");
-        if (!handshaken) {
-          if (str.trim() === "OK") {
-            handshaken = true;
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(JSON.stringify({ type: "status", status: "connected" }));
-            }
-            // Flush buffered early messages (such as early fit/resize or early keystrokes)
-            while (earlyQueue.length > 0) {
-              const item = earlyQueue.shift();
-              try {
-                if (pveWs.readyState === WebSocket.OPEN) pveWs.send(item);
-              } catch (_) {}
-            }
-            return;
-          }
-        }
-        if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(JSON.stringify({ type: "data", data: str }));
-        }
-      });
-
-      pveWs.on("error", (err) => {
-        console.error(`[Console Bridge] Proxmox WS error for VM ${vps.vmid}:`, err.message);
-        if (clientWs.readyState === WebSocket.OPEN) {
-          const msg = sessionData.userRole === "admin"
-            ? `Proxmox connection error: ${err.message}`
-            : "Terminal connection is temporarily unavailable. Please try again shortly.";
-          clientWs.send(JSON.stringify({ type: "error", message: msg }));
-        }
-      });
-
-      pveWs.on("close", (code, reason) => {
-        if (keepAliveTimer) clearInterval(keepAliveTimer);
-        if (clientWs.readyState === WebSocket.OPEN) {
-          clientWs.send(JSON.stringify({ type: "status", status: "disconnected" }));
-          clientWs.close();
-        }
-      });
-
-      clientWs.on("message", (raw) => {
-        try {
-          const msg = JSON.parse(raw.toString("utf8"));
-          if (!pveWs) return;
-
-          let payload = null;
-          if (msg.type === "input" && typeof msg.data === "string") {
-            payload = `0:${Buffer.byteLength(msg.data, "utf8")}:${msg.data}`;
-          } else if (msg.type === "resize") {
-            const cols = Math.max(10, Math.min(500, Number(msg.cols) || 80));
-            const rows = Math.max(5, Math.min(200, Number(msg.rows) || 24));
-            payload = `1:${cols}:${rows}:`;
-          } else if (msg.type === "ping") {
-            if (handshaken && pveWs.readyState === WebSocket.OPEN) {
-              pveWs.send("2");
-            }
-            if (clientWs.readyState === WebSocket.OPEN) {
-              clientWs.send(JSON.stringify({ type: "pong" }));
-            }
-            return;
-          }
-
-          if (payload) {
-            if (!handshaken || pveWs.readyState !== WebSocket.OPEN) {
-              earlyQueue.push(payload);
-            } else {
-              pveWs.send(payload);
-            }
-          }
-        } catch (err) {
-          console.warn("[Console Bridge] Client message error:", err.message);
-        }
-      });
-
-      const cleanup = () => {
-        if (keepAliveTimer) clearInterval(keepAliveTimer);
-        if (pveWs && pveWs.readyState === WebSocket.OPEN) {
-          try { pveWs.close(); } catch {}
-        }
-      };
-
-      clientWs.on("close", cleanup);
-      clientWs.on("error", cleanup);
-
+      bridgeTermProxySession(clientWs, sessionData, `VM ${sessionData.server?.vmid}`);
     } catch (err) {
       console.error("[Console Bridge] Connection initialization error:", err);
       try {
         clientWs.send(JSON.stringify({ type: "error", message: "Console connection failed. Please try again." }));
         clientWs.close(1011, "Internal server error");
       } catch {}
+    }
+  });
+
+  wssNodeShell.on("connection", (clientWs, req) => {
+    try {
+      const parsed = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+      const sessionId = parsed.searchParams.get("session");
+      if (!sessionId || !activeNodeShellSessions.has(sessionId)) {
+        clientWs.send(JSON.stringify({ type: "error", message: "Node Root Shell session invalid or expired. Please reconnect." }));
+        clientWs.close(4401, "Unauthorized or expired node shell session");
+        return;
+      }
+      const sessionData = activeNodeShellSessions.get(sessionId);
+      activeNodeShellSessions.delete(sessionId);
+      bridgeTermProxySession(clientWs, sessionData, `Node ${sessionData.pveNode}`);
+    } catch (err) {
+      console.error("[Node Shell Bridge] Initialization error:", err);
+      try {
+        clientWs.send(JSON.stringify({ type: "error", message: "Node root shell failed to initialize." }));
+        clientWs.close(1011, "Internal server error");
+      } catch {}
+    }
+  });
+
+  wssVnc.on("connection", (clientWs, req) => {
+    try {
+      const parsed = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+      const sessionId = parsed.searchParams.get("session");
+
+      if (!sessionId || !activeVncSessions.has(sessionId)) {
+        try { clientWs.close(4401, "Unauthorized or expired VNC session"); } catch (_) {}
+        return;
+      }
+
+      const sessionData = activeVncSessions.get(sessionId);
+      activeVncSessions.delete(sessionId);
+
+      const { pveWsUrl, wsOpts, vps } = buildPveWsTarget(sessionData);
+      const pveWs = new WebSocket(pveWsUrl, ["binary"], wsOpts);
+      let pveOpen = false;
+      const earlyQueue = [];
+
+      pveWs.on("open", () => {
+        pveOpen = true;
+        while (earlyQueue.length > 0) {
+          const item = earlyQueue.shift();
+          try {
+            if (pveWs.readyState === WebSocket.OPEN) {
+              pveWs.send(item.data, { binary: item.isBinary });
+            }
+          } catch (_) {}
+        }
+      });
+
+      pveWs.on("message", (data, isBinary) => {
+        if (clientWs.readyState === WebSocket.OPEN) {
+          try {
+            clientWs.send(data, { binary: isBinary !== false });
+          } catch (_) {}
+        }
+      });
+
+      pveWs.on("error", (err) => {
+        console.error(`[VNC Bridge] Proxmox WS error for VM ${vps.vmid}:`, err.message);
+        if (clientWs.readyState === WebSocket.OPEN) {
+          try { clientWs.close(1011, "Proxmox VNC upstream error"); } catch (_) {}
+        }
+      });
+
+      pveWs.on("close", (code) => {
+        if (clientWs.readyState === WebSocket.OPEN) {
+          const safeCode = code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1000;
+          try { clientWs.close(safeCode, "Upstream closed"); } catch (_) {}
+        }
+      });
+
+      clientWs.on("message", (data, isBinary) => {
+        const frame = { data, isBinary: isBinary !== false };
+        if (!pveOpen || pveWs.readyState !== WebSocket.OPEN) {
+          if (earlyQueue.length < 256) earlyQueue.push(frame);
+        } else {
+          try {
+            pveWs.send(frame.data, { binary: frame.isBinary });
+          } catch (_) {}
+        }
+      });
+
+      const cleanup = () => {
+        if (pveWs && (pveWs.readyState === WebSocket.OPEN || pveWs.readyState === WebSocket.CONNECTING)) {
+          try { pveWs.close(); } catch (_) {}
+        }
+      };
+
+      clientWs.on("close", cleanup);
+      clientWs.on("error", cleanup);
+    } catch (err) {
+      console.error("[VNC Bridge] Initialization error:", err);
+      try { clientWs.close(1011, "Internal server error"); } catch (_) {}
     }
   });
 }
