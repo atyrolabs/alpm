@@ -1,0 +1,43 @@
+<%- include('../partials/head', { pageTitle: 'Initial Setup — ' + seoCtx.siteTitle, noindex: true }) %>
+<div id="root">
+  <section class="convoy-auth-shell">
+    <div class="convoy-auth-card" style="max-width:440px">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+        <% if (settings && settings.site_icon) { %>
+          <img src="<%= settings.site_icon %>" alt="<%= seoCtx.siteName %>" style="width:32px;height:32px;border-radius:8px;object-fit:contain" onerror="this.style.display='none'">
+        <% } %>
+        <span style="font-family:var(--font-heading);font-size:18px;font-weight:700;color:var(--text)"><%= seoCtx.siteName %></span>
+      </div>
+      <div class="tag" style="margin-bottom:12px">INITIAL ADMIN SETUP</div>
+      <h1 style="margin:0 0 6px;font-size:22px;color:var(--text)">Setup Administrator</h1>
+      <p class="muted small" style="margin:0 0 18px">Create the master administrator account to initialize the control panel.</p>
+      <form id="setupAdminForm">
+        <div class="field">
+          <label>Admin Username</label>
+          <input name="username" id="setupUsername" placeholder="admin" value="admin" required minlength="3" autocomplete="username" autofocus>
+        </div>
+        <div class="field">
+          <label>Admin Email</label>
+          <input name="email" id="setupEmail" type="email" placeholder="admin@example.com" required autocomplete="email">
+        </div>
+        <div class="field">
+          <label>Admin Password (min 8 characters)</label>
+          <div style="position:relative">
+            <input name="password" id="setupPassInput" type="password" placeholder="Enter strong password" required minlength="8" autocomplete="new-password" style="padding-right:45px">
+            <button type="button" id="setupTogglePassBtn" class="toggle-pwd-btn" data-target="setupPassInput" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;color:#888;padding:4px 8px;border:none">👁</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Confirm Password</label>
+          <div style="position:relative">
+            <input name="confirm_password" id="setupConfirmPassInput" type="password" placeholder="Confirm password" required minlength="8" autocomplete="new-password" style="padding-right:45px">
+            <button type="button" id="setupConfirmTogglePassBtn" class="toggle-pwd-btn" data-target="setupConfirmPassInput" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:transparent;color:#888;padding:4px 8px;border:none">👁</button>
+          </div>
+        </div>
+        <button class="btn primary" type="submit" id="setupSubmitBtn" style="margin-top:8px;width:100%">Create Master Administrator</button>
+      </form>
+      <div class="notice" style="margin-top:18px">This setup wizard locks permanently once the first admin is created.</div>
+    </div>
+  </section>
+</div>
+<%- include('../partials/footer', { noShell: true }) %>

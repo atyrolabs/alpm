@@ -63,6 +63,94 @@ const DB_PATH = path.resolve(process.env.DB_PATH || "./data/atyro.sqlite");
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY;
 
+// ==========================================
+// PANEL VERSION & GITHUB UPDATE CHECKER
+// ==========================================
+// Update PANEL_VERSION here when releasing a new panel version.
+const PANEL_VERSION = "v3.0";
+const PANEL_VERSION_URL = "https://github.com/atyrolabs/alpm/blob/main/version";
+const PANEL_VERSION_CACHE_TTL_MS = 10 * 60 * 1000;
+let panelVersionCache = null;
+
+function resolveRawGithubVersionUrl(urlStr) {
+  try {
+    const u = new URL(String(urlStr || PANEL_VERSION_URL));
+    if (u.hostname.toLowerCase() === "github.com") {
+      const m = u.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/);
+      if (m) return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}/${m[4]}`;
+    }
+    return u.toString();
+  } catch {
+    return "https://raw.githubusercontent.com/atyrolabs/alpm/main/version";
+  }
+}
+
+function normalizeVersionParts(ver) {
+  return String(ver || "")
+    .trim()
+    .replace(/^v/i, "")
+    .split(/[^0-9]+/)
+    .filter(Boolean)
+    .map(n => Number(n));
+}
+
+function comparePanelVersions(installed, latest) {
+  const a = normalizeVersionParts(installed);
+  const b = normalizeVersionParts(latest);
+  const len = Math.max(a.length, b.length);
+  if (len === 0) return 0;
+  for (let i = 0; i < len; i++) {
+    const av = a[i] || 0;
+    const bv = b[i] || 0;
+    if (av < bv) return -1;
+    if (av > bv) return 1;
+  }
+  return 0;
+}
+
+async function fetchLatestPanelVersion({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && panelVersionCache && (now - panelVersionCache.checkedAtMs < PANEL_VERSION_CACHE_TTL_MS)) {
+    return panelVersionCache.data;
+  }
+  const rawUrl = resolveRawGithubVersionUrl(PANEL_VERSION_URL);
+  let latest = null;
+  let status = "check_failed";
+  let error = null;
+
+  try {
+    const resp = await axios.get(rawUrl, {
+      timeout: 4500,
+      responseType: "text",
+      headers: { "User-Agent": `ALPM-Panel/${PANEL_VERSION}`, Accept: "text/plain,*/*" }
+    });
+    const body = typeof resp.data === "string" ? resp.data : JSON.stringify(resp.data || "");
+    const firstLine = body.split(/\r?\n/).map(s => s.trim()).find(Boolean) || "";
+    const matched = firstLine.match(/v?\d+(?:\.\d+){1,3}(?:-[a-zA-Z0-9.-]+)?/);
+    if (matched) {
+      latest = matched[0].startsWith("v") || matched[0].startsWith("V") ? `v${matched[0].slice(1)}` : `v${matched[0]}`;
+      const cmp = comparePanelVersions(PANEL_VERSION, latest);
+      status = cmp < 0 ? "update_available" : "up_to_date";
+    } else {
+      error = "Version file returned an unrecognized format.";
+    }
+  } catch (err) {
+    error = err?.message || "Unable to reach GitHub version endpoint.";
+  }
+
+  const data = {
+    installed: PANEL_VERSION,
+    latest,
+    status,
+    error,
+    sourceUrl: PANEL_VERSION_URL,
+    rawUrl,
+    checkedAt: new Date(now).toISOString()
+  };
+  panelVersionCache = { checkedAtMs: now, data };
+  return data;
+}
+
 if (!SESSION_SECRET || SESSION_SECRET.length < 32) {
   console.error("SESSION_SECRET must be set and at least 32 characters long.");
   process.exit(1);
@@ -593,10 +681,21 @@ const serverExtraCols = [
   "ALTER TABLE servers ADD COLUMN duration_days INTEGER DEFAULT 0",
   "ALTER TABLE servers ADD COLUMN auto_renew INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE servers ADD COLUMN expired_at TEXT DEFAULT NULL",
-  "ALTER TABLE servers ADD COLUMN last_renewed_at TEXT DEFAULT NULL"
+  "ALTER TABLE servers ADD COLUMN last_renewed_at TEXT DEFAULT NULL",
+  "ALTER TABLE servers ADD COLUMN os_type TEXT DEFAULT ''",
+  "ALTER TABLE servers ADD COLUMN provision_mode TEXT DEFAULT ''",
+  "ALTER TABLE servers ADD COLUMN os_label TEXT DEFAULT ''"
 ];
 for (const sql of serverExtraCols) {
   try { db.exec(sql); } catch (e) { if (!String(e.message).includes("duplicate column name")) console.warn("[Server Schema Notice]:", e.message); }
+}
+const nodeExtraCols = [
+  "ALTER TABLE nodes ADD COLUMN muted INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE nodes ADD COLUMN location TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE nodes ADD COLUMN country_code TEXT NOT NULL DEFAULT ''"
+];
+for (const sql of nodeExtraCols) {
+  try { db.exec(sql); } catch (e) { if (!String(e.message).includes("duplicate column name")) console.warn("[Node Schema Notice]:", e.message); }
 }
 
 try { db.exec("CREATE INDEX IF NOT EXISTS idx_servers_expires ON servers(expires_at)"); } catch (e) {}
@@ -639,7 +738,8 @@ const user2faCols = [
   "ALTER TABLE users ADD COLUMN two_factor_backup_codes TEXT DEFAULT '[]'",
   "ALTER TABLE users ADD COLUMN discord_id TEXT DEFAULT NULL",
   "ALTER TABLE users ADD COLUMN discord_username TEXT DEFAULT NULL",
-  "ALTER TABLE users ADD COLUMN discord_avatar TEXT DEFAULT NULL"
+  "ALTER TABLE users ADD COLUMN discord_avatar TEXT DEFAULT NULL",
+  "ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 1"
 ];
 for (const sql of user2faCols) {
   try { db.exec(sql); } catch (e) {
@@ -850,14 +950,23 @@ try { db.exec("ALTER TABLE servers ADD COLUMN pve_node TEXT NOT NULL DEFAULT ''"
 try { db.exec("ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''"); } catch (e) { if (!String(e.message).includes("duplicate column name")) throw e; }
 
 const encryptionKey = crypto.createHash("sha256").update(ENCRYPTION_KEY).digest();
+const encryptionKeyV2 = Buffer.from(crypto.hkdfSync("sha256", ENCRYPTION_KEY, "atyro-panel-e2e-salt-v2", "aes-256-gcm-storage", 32));
 function encrypt(plain) {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", encryptionKey, iv);
+  const cipher = crypto.createCipheriv("aes-256-gcm", encryptionKeyV2, iv);
   const data = Buffer.concat([cipher.update(String(plain), "utf8"), cipher.final()]);
-  return [iv.toString("hex"), cipher.getAuthTag().toString("hex"), data.toString("hex")].join(":");
+  return ["v2", iv.toString("hex"), cipher.getAuthTag().toString("hex"), data.toString("hex")].join(":");
 }
 function decrypt(payload) {
-  const [ivHex, tagHex, dataHex] = payload.split(":");
+  if (!payload || typeof payload !== "string") throw new Error("Invalid encrypted payload");
+  const parts = payload.split(":");
+  if (parts[0] === "v2" && parts.length === 4) {
+    const [, ivHex, tagHex, dataHex] = parts;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", encryptionKeyV2, Buffer.from(ivHex, "hex"));
+    decipher.setAuthTag(Buffer.from(tagHex, "hex"));
+    return Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]).toString("utf8");
+  }
+  const [ivHex, tagHex, dataHex] = parts;
   const decipher = crypto.createDecipheriv("aes-256-gcm", encryptionKey, Buffer.from(ivHex, "hex"));
   decipher.setAuthTag(Buffer.from(tagHex, "hex"));
   return Buffer.concat([decipher.update(Buffer.from(dataHex, "hex")), decipher.final()]).toString("utf8");
@@ -898,13 +1007,14 @@ app.use((req, res, next) => {
   // Explicit allowed public static assets:
   const isXtermAsset = /^\/(xterm|xterm-addon-fit)\/(css|lib)\/[a-zA-Z0-9_\-.]+\.(css|js|map)$/i.test(normalized);
   const isNovncAsset = /^\/novnc\/(core|vendor)\/[a-zA-Z0-9_\-./]+\.(js|mjs|css|map)$/i.test(normalized) && !normalized.includes("..");
+  const isPublicAsset = /^\/assets\/[a-zA-Z0-9_\-./]+\.(css|js|map|png|svg|ico)$/i.test(normalized) && !normalized.includes("..");
   const isAllowedUpload = /^\/uploads\/(avatars\/|backgrounds\/)?[a-zA-Z0-9_\-.]+\.(png|jpg|jpeg|gif|webp|svg|ico|mp4|webm)$/i.test(normalized);
   const isApiRoute = normalized.startsWith("/api/");
   const isFavicon = normalized === "/favicon.ico";
   const isRootOrHtml = normalized === "/" || normalized === "/index.html";
   const isPublicSeoAsset = ["/robots.txt", "/sitemap.xml", "/llms.txt", "/llms-full.txt", "/.well-known/ai-plugin.json"].includes(normalized);
 
-  if (!isXtermAsset && !isNovncAsset && !isAllowedUpload && !isApiRoute && !isFavicon && !isRootOrHtml && !isPublicSeoAsset) {
+  if (!isXtermAsset && !isNovncAsset && !isPublicAsset && !isAllowedUpload && !isApiRoute && !isFavicon && !isRootOrHtml && !isPublicSeoAsset) {
     if (forbiddenExtRegex.test(normalized) || forbiddenNamesRegex.test(normalized) || normalized.startsWith("/.")) {
       if (typeof audit === "function") {
         try { audit(req.session?.user?.id || null, "security.sensitive_file_blocked", `Blocked request to sensitive file/dir: ${req.path}`, req); } catch {}
@@ -944,6 +1054,7 @@ app.use(helmet({
   referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   crossOriginOpenerPolicy: { policy: "same-origin" },
   xFrameOptions: { action: "deny" },
+  hsts: process.env.COOKIE_SECURE === "true" ? { maxAge: 31536000, includeSubDomains: true } : false,
   crossOriginEmbedderPolicy: false
 }));
 app.use(express.json({ limit: "15mb" }));
@@ -966,6 +1077,17 @@ const xtermStaticOptions = {
     res.setHeader("Expires", "0");
   }
 };
+app.set("view engine", "ejs");
+app.set("views", path.join(__dirname, "views"));
+
+app.use("/assets", express.static(path.join(__dirname, "public", "assets"), {
+  dotfiles: "deny",
+  index: false,
+  setHeaders: (res) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-cache, must-revalidate");
+  }
+}));
 app.use("/xterm/css", express.static(path.join(__dirname, "node_modules", "xterm", "css"), xtermStaticOptions));
 app.use("/xterm/lib", express.static(path.join(__dirname, "node_modules", "xterm", "lib"), xtermStaticOptions));
 app.use("/xterm-addon-fit/lib", express.static(path.join(__dirname, "node_modules", "xterm-addon-fit", "lib"), xtermStaticOptions));
@@ -982,7 +1104,7 @@ const sessionMiddleware = session({
   cookie: {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.COOKIE_SECURE === "true",
+    secure: process.env.COOKIE_SECURE === "true" ? true : (process.env.COOKIE_SECURE === "false" ? false : "auto"),
     maxAge: 1000 * 60 * 60 * 8
   }
 });
@@ -1225,6 +1347,12 @@ function requireAuth(req, res, next) {
     if (req.session) req.session.destroy(() => {});
     return res.status(401).json({ error: "Account unavailable." });
   }
+  const tokenSv = Number(req.session.user.sv || 1);
+  const dbSv = Number(current.session_version || 1);
+  if (tokenSv !== dbSv) {
+    if (req.session) req.session.destroy(() => {});
+    return res.status(401).json({ error: "Session expired due to security update. Please sign in again." });
+  }
   if (!req.session.csrf) {
     req.session.csrf = crypto.randomBytes(32).toString("hex");
   }
@@ -1240,6 +1368,9 @@ function requireAdmin(req, res, next) {
 function csrf(req, res, next) {
   if (req.apiKey) return next();
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
+  if (req.headers.origin && typeof isAllowedSameOrigin === "function" && !isAllowedSameOrigin(req.headers.origin, req)) {
+    return res.status(403).json({ error: "Cross-origin state-changing request blocked." });
+  }
   const supplied = req.get("x-csrf-token");
   if (!req.session || !req.session.csrf || !supplied || supplied.length !== req.session.csrf.length || !crypto.timingSafeEqual(Buffer.from(req.session.csrf), Buffer.from(supplied))) {
     return res.status(403).json({ error: "Invalid CSRF token. Refresh and try again." });
@@ -1248,6 +1379,9 @@ function csrf(req, res, next) {
 }
 
 app.use("/api", async (req, res, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
   // Only public endpoints bypass authentication. Setup creation is strictly guarded inside /setup/admin via isSetupLocked().
   const publicApiPaths = [
     "/auth/login",
@@ -1815,8 +1949,25 @@ async function tryProbeCloudflarePorts(node) {
 // In-memory real-time node health tracker
 const nodeHealthState = new Map(); // nodeId -> { id, name, host, status, reason, message, updatedAt }
 
+function normalizeCountryCode(val) {
+  const code = String(val || "").trim().toLowerCase();
+  return /^[a-z]{2}$/.test(code) ? code : "";
+}
+
+function isNodeMuted(node) {
+  if (!node || !node.id) return false;
+  if (typeof node.muted !== "undefined") return Boolean(node.muted);
+  try {
+    const row = db.prepare("SELECT muted FROM nodes WHERE id=?").get(node.id);
+    return Boolean(row && row.muted);
+  } catch (_) {
+    return false;
+  }
+}
+
 function markNodeOffline(node, reason, message) {
   if (!node || !node.id) return;
+  const muted = isNodeMuted(node);
   const now = Date.now();
   const prev = nodeHealthState.get(node.id);
   nodeHealthState.set(node.id, {
@@ -1826,12 +1977,13 @@ function markNodeOffline(node, reason, message) {
     status: "offline",
     reason,
     message,
+    muted,
     updatedAt: now,
     broadcastAt: prev?.broadcastAt || 0
   });
 
-  // Broadcast via WebSocket ONLY to admins when transitioning to offline state
-  if (!prev || prev.status !== "offline") {
+  // Broadcast via WebSocket ONLY to admins when transitioning to offline state and node is not muted
+  if (!muted && (!prev || prev.status !== "offline")) {
     nodeHealthState.get(node.id).broadcastAt = now;
     if (typeof io !== "undefined" && io) {
       io.to("admins").emit("node_health_alert", {
@@ -1849,6 +2001,7 @@ function markNodeOffline(node, reason, message) {
 
 function markNodeOnline(node) {
   if (!node || !node.id) return;
+  const muted = isNodeMuted(node);
   const prev = nodeHealthState.get(node.id);
   if (prev && prev.status === "offline") {
     prev.status = "online"; // Immediate state transition to prevent race conditions
@@ -1859,9 +2012,10 @@ function markNodeOnline(node) {
       status: "online",
       reason: null,
       message: `Proxmox Node "${node.name}" is back online.`,
+      muted,
       updatedAt: Date.now()
     });
-    if (typeof io !== "undefined" && io) {
+    if (!muted && typeof io !== "undefined" && io) {
       io.to("admins").emit("node_health_alert", {
         node_id: node.id,
         node_name: node.name,
@@ -2035,7 +2189,7 @@ function enrichServerExpiry(server) {
 
 function ownedServer(req, id) {
   const server = db.prepare(`
-    SELECT s.*, n.name AS node_name, n.host, n.port, n.token_id, n.token_secret_enc, n.tls_verify, n.enabled
+    SELECT s.*, n.name AS node_name, n.location AS node_location, n.country_code AS node_country, n.host, n.port, n.token_id, n.token_secret_enc, n.tls_verify, n.enabled
     FROM servers s JOIN nodes n ON n.id=s.node_id WHERE s.id=?
   `).get(id);
   if (!server || (req.user.role !== "admin" && server.user_id !== req.user.id)) {
@@ -2312,7 +2466,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res, next) => {
     // Direct Login (2FA not enabled)
     req.session.regenerate((err) => {
       if (err) return next(err);
-      req.session.user = { id: row.id };
+      req.session.user = { id: row.id, sv: Number(row.session_version || 1) };
       req.session.csrf = crypto.randomBytes(32).toString("hex");
       audit(row.id, "login", "Successful login", req);
       res.json({ user: safeUser(row), csrfToken: req.session.csrf });
@@ -2368,7 +2522,7 @@ app.post("/api/auth/register", loginLimiter, async (req, res, next) => {
 
     req.session.regenerate((err) => {
       if (err) return next(err);
-      req.session.user = { id: newUser.id };
+      req.session.user = { id: newUser.id, sv: Number(newUser.session_version || 1) };
       req.session.csrf = crypto.randomBytes(32).toString("hex");
       res.status(201).json({ ok: true, user: safeUser(newUser), csrfToken: req.session.csrf });
     });
@@ -2482,7 +2636,7 @@ app.post("/api/auth/2fa/verify", twoFactorLimiter, async (req, res, next) => {
     if (challenge.purpose === "login") {
       req.session.regenerate((err) => {
         if (err) return next(err);
-        req.session.user = { id: user.id };
+        req.session.user = { id: user.id, sv: Number(user.session_version || 1) };
         req.session.csrf = crypto.randomBytes(32).toString("hex");
         audit(user.id, usedBackupCode ? "2fa.backup_code_login" : "2fa.login_success", `Successful 2FA sign in${usedBackupCode ? ' using backup recovery code' : ''}`, req);
         res.json({
@@ -2813,9 +2967,9 @@ app.post("/api/auth/forgot-password/verify-reset", passwordResetLimiter, async (
       return res.status(400).json({ error: `Invalid verification code. (${remaining} attempts remaining)` });
     }
 
-    // Hash new password with bcrypt
+    // Hash new password with bcrypt & invalidate all existing sessions
     const hash = await bcrypt.hash(newPassword, 12);
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(hash, challenge.user_id);
+    db.prepare("UPDATE users SET password_hash = ?, session_version = COALESCE(session_version, 1) + 1 WHERE id = ?").run(hash, challenge.user_id);
     db.prepare("DELETE FROM two_factor_challenges WHERE id = ?").run(challenge.id);
 
     audit(challenge.user_id, "auth.password_reset_discord_2fa", "Password reset successfully via Discord 2FA verification", req);
@@ -2928,12 +3082,15 @@ app.get("/api/auth/discord/callback", async (req, res, next) => {
       return res.redirect("/#profile?discord_error=invalid_oauth_state");
     }
 
-    // Check session user: if session was dropped due to cross-site navigation, restore session
+    // Check session user: if session was dropped due to cross-site navigation, restore session safely
     if (!req.session?.user?.id) {
-      const userRecord = db.prepare("SELECT id, username, role FROM users WHERE id = ?").get(targetUserId);
-      if (userRecord) {
-        req.session.user = { id: userRecord.id, username: userRecord.username, role: userRecord.role };
+      const userRecord = db.prepare("SELECT id, username, role, active, session_version FROM users WHERE id = ?").get(targetUserId);
+      if (!userRecord || !userRecord.active) {
+        return res.redirect("/#profile?discord_error=account_unavailable");
       }
+      await new Promise((resolve, reject) => req.session.regenerate((err) => err ? reject(err) : resolve()));
+      req.session.user = { id: userRecord.id, sv: Number(userRecord.session_version || 1) };
+      req.session.csrf = crypto.randomBytes(32).toString("hex");
     } else if (req.session.user.id !== targetUserId) {
       audit(req.session.user.id, "identity.discord_mismatch_blocked", `Blocked Discord OAuth link: session user #${req.session.user.id} does not match state user #${targetUserId}`, req);
       return res.redirect("/#profile?discord_error=user_mismatch");
@@ -3179,8 +3336,10 @@ app.patch("/api/user/profile", requireAuth, async (req, res, next) => {
         return res.status(400).json({ error: "New password must be at least 8 characters." });
       }
       const newHash = await bcrypt.hash(newPassword, 12);
-      updates.push("password_hash=?");
-      params.push(newHash);
+      const nextSv = Number(user.session_version || 1) + 1;
+      updates.push("password_hash=?", "session_version=?");
+      params.push(newHash, nextSv);
+      if (req.session?.user) req.session.user.sv = nextSv;
     }
 
     if (updates.length > 0) {
@@ -3244,11 +3403,157 @@ app.post("/api/user/avatar/upload", requireAuth, (req, res) => {
   }
 });
 
+function normalizePveMachine(val) {
+  const m = String(val || "").trim().toLowerCase();
+  if (!m) return "";
+  if (m === "i440fx" || m === "pc") return "pc";
+  if (m === "q35") return "q35";
+  return String(val).trim();
+}
+
+async function fetchProxmoxNodeCapabilities(node, pveNode) {
+  const standardCpus = [
+    { name: "host", desc: "host (Host CPU passthrough - Maximum performance & AES-NI)" },
+    { name: "x86-64-v2-AES", desc: "x86-64-v2-AES (Recommended for cluster migration)" },
+    { name: "x86-64-v3", desc: "x86-64-v3 (AVX, AVX2, modern instructions)" },
+    { name: "x86-64-v4", desc: "x86-64-v4 (AVX-512 modern instructions)" },
+    { name: "kvm64", desc: "kvm64 (Proxmox standard universal compatibility)" },
+    { name: "qemu64", desc: "qemu64 (QEMU default)" },
+    { name: "max", desc: "max (All features supported by host)" }
+  ];
+  const [cpuRes, machRes, netRes] = await Promise.allSettled([
+    pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/capabilities/qemu/cpu`, undefined, { timeout: 4000 }),
+    pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/capabilities/qemu/machines`, undefined, { timeout: 4000 }),
+    pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/network`, undefined, { timeout: 4000 })
+  ]);
+
+  const cpuModels = [...standardCpus];
+  if (cpuRes.status === "fulfilled" && Array.isArray(cpuRes.value)) {
+    for (const p of cpuRes.value) {
+      if (p?.name && !cpuModels.some(c => c.name === p.name)) {
+        cpuModels.push({ name: p.name, desc: `${p.name}${p.vendor ? ` (${p.vendor})` : ""}` });
+      }
+    }
+  }
+
+  const machineTypes = [
+    { id: "q35", label: "q35 (Modern PCIe Architecture)" },
+    { id: "pc", label: "pc / i440fx (Legacy Intel PC Architecture)" }
+  ];
+  if (machRes.status === "fulfilled" && Array.isArray(machRes.value)) {
+    for (const m of machRes.value) {
+      if (m?.id && !machineTypes.some(x => x.id === m.id)) {
+        machineTypes.push({ id: m.id, label: `${m.id}${m.type ? ` (${m.type})` : ""}` });
+      }
+    }
+  }
+
+  let bridges = [];
+  if (netRes.status === "fulfilled" && Array.isArray(netRes.value)) {
+    bridges = netRes.value
+      .filter(x => x.type === "bridge" || x.type === "OVSBridge" || String(x.iface).startsWith("vmbr"))
+      .map(x => ({
+        iface: x.iface,
+        cidr: x.cidr || (x.address ? `${x.address}/${x.netmask || "24"}` : ""),
+        address: x.address || "",
+        gateway: x.gateway || "",
+        ports: x.bridge_ports || "",
+        active: x.active === 1 || x.active === true || x.exists === 1,
+        comment: x.comments || x.comment || ""
+      }));
+  }
+  if (!bridges.length) {
+    bridges = [{ iface: "vmbr0", cidr: "", gateway: "", ports: "", active: true, comment: "" }];
+  }
+  bridges.sort((a, b) => {
+    if (a.gateway && !b.gateway) return -1;
+    if (!a.gateway && b.gateway) return 1;
+    return a.iface.localeCompare(b.iface);
+  });
+
+  return { cpuModels, machineTypes, bridges };
+}
+
+function detectOsSlugFromText(txt = "") {
+  const s = String(txt || "").toLowerCase();
+  if (!s) return "";
+  if (/ubuntu/.test(s)) return "ubuntu";
+  if (/debian/.test(s)) return "debian";
+  if (/rocky/.test(s)) return "rocky-linux";
+  if (/alma/.test(s)) return "almalinux";
+  if (/centos/.test(s)) return "centos";
+  if (/fedora/.test(s)) return "fedora";
+  if (/arch/.test(s)) return "arch-linux";
+  if (/kali/.test(s)) return "kali-linux";
+  if (/suse|opensuse/.test(s)) return "opensuse";
+  if (/nixos/.test(s)) return "nixos";
+  if (/gentoo/.test(s)) return "gentoo";
+  if (/freebsd/.test(s)) return "freebsd";
+  if (/win(11|10|8|7|2k|201|202|dows)/.test(s)) return "windows";
+  return "";
+}
+
+function detectProvisionModeFromConfig(cfg = {}, type = "qemu") {
+  if (type === "lxc") return "lxc";
+  const entries = Object.entries(cfg || {});
+  const hasCloudInit = Boolean(
+    cfg?.ciuser || cfg?.ipconfig0 || cfg?.sshkeys ||
+    entries.some(([k, v]) => /^(ide|sata|scsi|virtio)\d+$/i.test(k) && /cloudinit/i.test(String(v || "")))
+  );
+  if (hasCloudInit) return "cloud-init";
+  const hasIso = entries.some(([k, v]) => /^(ide|sata|scsi)\d+$/i.test(k) && /media=cdrom/i.test(String(v || "")) && /\.iso/i.test(String(v || "")));
+  if (hasIso) return "iso";
+  return "";
+}
+
+function detectOsSlugFromConfig(cfg = {}, fallbackName = "") {
+  const rawOs = String(cfg?.ostype || "").trim().toLowerCase();
+  const diskHints = Object.entries(cfg || {})
+    .filter(([k]) => /^(ide|sata|scsi|virtio)\d+$/i.test(k))
+    .map(([, v]) => String(v || ""))
+    .join(" ");
+  const hints = [cfg?.tags, cfg?.cdrom, diskHints, cfg?.ciuser, cfg?.description, cfg?.notes, cfg?.name, fallbackName]
+    .filter(Boolean).join(" ").toLowerCase();
+  if (rawOs.startsWith("win") || rawOs.startsWith("w2k")) return "windows";
+  const directMap = {
+    ubuntu: "ubuntu",
+    debian: "debian",
+    centos: "centos",
+    fedora: "fedora",
+    archlinux: "arch-linux",
+    opensuse: "opensuse",
+    gentoo: "gentoo",
+    nixos: "nixos",
+    rocky: "rocky-linux",
+    alma: "almalinux",
+    freebsd: "freebsd"
+  };
+  if (directMap[rawOs]) return directMap[rawOs];
+  const fromHints = detectOsSlugFromText(hints);
+  if (fromHints) return fromHints;
+  if (rawOs === "l26" || rawOs === "l24" || rawOs === "alpine" || rawOs === "devuan") return "linux";
+  return "";
+}
+
+async function probeQemuAgentOs(node, pveNode, vmid) {
+  try {
+    const res = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/qemu/${Number(vmid)}/agent/get-osinfo`, undefined, { timeout: 1500 });
+    const info = res?.result || res || {};
+    const pretty = String(info["pretty-name"] || info.name || "").trim();
+    const slug = detectOsSlugFromText([info.id, info["id-like"], info.name, info["pretty-name"]].filter(Boolean).join(" "));
+    return { slug, label: pretty };
+  } catch (_) {
+    return { slug: "", label: "" };
+  }
+}
+
+const serverOsProbeCache = new Map(); // serverId -> ts
+
 app.get("/api/dashboard", requireAuth, async (req, res, next) => {
   try {
     const rows = req.user.role === "admin"
-      ? db.prepare("SELECT s.*,u.username,n.name AS node_name FROM servers s JOIN users u ON u.id=s.user_id JOIN nodes n ON n.id=s.node_id ORDER BY s.id DESC").all()
-      : db.prepare("SELECT s.*,n.name AS node_name FROM servers s JOIN nodes n ON n.id=s.node_id WHERE s.user_id=? ORDER BY s.id DESC").all(req.user.id);
+      ? db.prepare("SELECT s.*,u.username,n.name AS node_name,n.location AS node_location,n.country_code AS node_country FROM servers s JOIN users u ON u.id=s.user_id JOIN nodes n ON n.id=s.node_id ORDER BY s.id DESC").all()
+      : db.prepare("SELECT s.*,n.name AS node_name,n.location AS node_location,n.country_code AS node_country FROM servers s JOIN nodes n ON n.id=s.node_id WHERE s.user_id=? ORDER BY s.id DESC").all(req.user.id);
     const counts = { total: rows.length, qemu: rows.filter(x => x.type === "qemu").length, lxc: rows.filter(x => x.type === "lxc").length };
 
     if (!rows.length) {
@@ -3327,8 +3632,45 @@ app.get("/api/dashboard", requireAuth, async (req, res, next) => {
       });
     }
 
+    // Lazy-detect real OS & provision mode (Cloud-Init vs ISO) from Proxmox /config
+    const nowProbe = Date.now();
+    const missingOs = rows.filter(s => {
+      if (downNodes.has(s.node_id) || !nodeMap.has(s.node_id)) return false;
+      const lastProbe = serverOsProbeCache.get(s.id) || 0;
+      if (nowProbe - lastProbe < 600000 && s.os_type) return false;
+      return !s.os_type || (s.type === "qemu" && (s.os_type === "linux" || !s.provision_mode));
+    }).slice(0, 12);
+    if (missingOs.length > 0) {
+      await runWithConcurrency(missingOs, 6, async (s) => {
+        serverOsProbeCache.set(s.id, nowProbe);
+        try {
+          const node = nodeMap.get(s.node_id);
+          if (!node) return;
+          const cfg = await pve(node, "GET", serverEndpoint(s, "/config"), undefined, { timeout: 2500 });
+          let detected = detectOsSlugFromConfig(cfg, s.name);
+          const pMode = detectProvisionModeFromConfig(cfg, s.type);
+          let agentLabel = "";
+          if (s.type === "qemu" && s.status === "running" && (!detected || detected === "linux")) {
+            const agentOs = await probeQemuAgentOs(node, s.pve_node, s.vmid);
+            if (agentOs.slug) detected = agentOs.slug;
+            if (agentOs.label) agentLabel = agentOs.label;
+          }
+          if (detected && (!s.os_type || s.os_type === "linux")) s.os_type = detected;
+          if (pMode && !s.provision_mode) s.provision_mode = pMode;
+          if (agentLabel && !s.os_label) s.os_label = agentLabel;
+          if (s.os_type || s.provision_mode || s.os_label) {
+            try { db.prepare("UPDATE servers SET os_type=?, provision_mode=?, os_label=COALESCE(NULLIF(?, ''), os_label) WHERE id=?").run(s.os_type || "", s.provision_mode || "", s.os_label || "", s.id); } catch (_) {}
+          }
+        } catch (_) {}
+      });
+    }
+
     const enrichedRows = rows.map(s => enrichServerExpiry(s));
-    res.json({ counts, servers: enrichedRows });
+    let recentActivity = [];
+    try {
+      recentActivity = db.prepare("SELECT action, details, created_at FROM audit_logs WHERE user_id=? ORDER BY id DESC LIMIT 8").all(req.user.id);
+    } catch (_) {}
+    res.json({ counts, servers: enrichedRows, recentActivity });
   } catch (e) { next(e); }
 });
 
@@ -3341,6 +3683,10 @@ app.get("/api/servers/:id/status", requireAuth, async (req, res, next) => {
     const enriched = enrichServerExpiry(s);
     res.json({
       status,
+      node_location: s.node_location || "",
+      node_country: s.node_country || "",
+      os_type: s.os_type || "",
+      provision_mode: s.provision_mode || "",
       is_suspended: Boolean(s.is_suspended),
       suspended_at: s.suspended_at || null,
       suspend_reason: s.suspend_reason || null,
@@ -3352,14 +3698,57 @@ app.get("/api/servers/:id/status", requireAuth, async (req, res, next) => {
     });
   } catch (e) { next(e); }
 });
+const SAFE_SUMMARY_CONFIG_KEYS = new Set([
+  "cores", "sockets", "cpu", "machine", "numa", "memory", "balloon", "swap",
+  "ostype", "scsihw", "rootfs", "boot", "net0", "ipconfig0", "ciuser", "smbios1"
+]);
+
+function scrubServerConfigSecrets(config = {}) {
+  const clean = { ...(config || {}) };
+  for (const key of Object.keys(clean)) {
+    if (/pass|secret|token|sshkeys/i.test(key)) delete clean[key];
+  }
+  return clean;
+}
+
 app.get("/api/servers/:id/config", requireAuth, async (req, res, next) => {
   try {
     const s = ownedServer(req, Number(req.params.id));
     const node = getNode(s.node_id);
     await ensureServerPveNode(s, node);
-    const config = await pve(node, "GET", serverEndpoint(s, "/config"));
-    // Do not return cloud-init passwords or other sensitive config values.
-    for (const key of Object.keys(config || {})) if (/pass|secret|token|sshkeys/i.test(key)) delete config[key];
+    const config = scrubServerConfigSecrets(await pve(node, "GET", serverEndpoint(s, "/config")));
+    let detectedOs = detectOsSlugFromConfig(config, s.name);
+    const detectedMode = detectProvisionModeFromConfig(config, s.type);
+    let nextLabel = s.os_label || "";
+    if (s.type === "qemu" && (!detectedOs || detectedOs === "linux" || !nextLabel)) {
+      const agentOs = await probeQemuAgentOs(node, s.pve_node, s.vmid);
+      if (agentOs.slug && (!detectedOs || detectedOs === "linux")) detectedOs = agentOs.slug;
+      if (agentOs.label && !nextLabel) nextLabel = agentOs.label;
+    }
+    const nextOs = (detectedOs && (!s.os_type || s.os_type === "linux")) ? detectedOs : s.os_type;
+    const nextMode = detectedMode || s.provision_mode || "";
+    if (nextOs !== s.os_type || nextMode !== s.provision_mode || nextLabel !== (s.os_label || "")) {
+      try { db.prepare("UPDATE servers SET os_type=?, provision_mode=?, os_label=? WHERE id=?").run(nextOs || "", nextMode, nextLabel || "", s.id); } catch (_) {}
+    }
+    if (req.user.role === "admin") {
+      return res.json({ config, os_type: nextOs || "", os_label: nextLabel || "" });
+    }
+    const summary = {};
+    for (const [k, v] of Object.entries(config)) {
+      if (SAFE_SUMMARY_CONFIG_KEYS.has(k) || /^(?:scsi|sata|virtio|ide)\d+$/i.test(k)) {
+        summary[k] = v;
+      }
+    }
+    res.json({ config: summary, os_type: nextOs || "", os_label: nextLabel || "" });
+  } catch (e) { next(e); }
+});
+
+app.get("/api/servers/:id/raw-config", requireAuth, requireAdmin, async (req, res, next) => {
+  try {
+    const s = ownedServer(req, Number(req.params.id));
+    const node = getNode(s.node_id);
+    await ensureServerPveNode(s, node);
+    const config = scrubServerConfigSecrets(await pve(node, "GET", serverEndpoint(s, "/config")));
     res.json({ config });
   } catch (e) { next(e); }
 });
@@ -3572,7 +3961,7 @@ app.post("/api/servers/:id/suspend", requireAuth, async (req, res, next) => {
     audit(req.user.id, "server_suspend", `VPS #${s.id} (VMID ${s.vmid}) suspended. Reason: ${reason}. Powered off: ${poweredDown}`, req);
     notifyVpsChanged(s.id, "suspend");
     if (typeof io !== "undefined" && io) {
-      io.emit("vps:suspended", { id: s.id, vmid: s.vmid, is_suspended: 1, reason });
+      emitToServerOwnerAndAdmins(s, "vps:suspended", { id: s.id, vmid: s.vmid, is_suspended: 1, reason });
     }
 
     res.json({
@@ -3605,7 +3994,7 @@ app.post("/api/servers/:id/unsuspend", requireAuth, async (req, res, next) => {
     audit(req.user.id, "server_unsuspend", `VPS #${s.id} (VMID ${s.vmid}) unsuspended. User access restored.`, req);
     notifyVpsChanged(s.id, "unsuspend");
     if (typeof io !== "undefined" && io) {
-      io.emit("vps:unsuspended", { id: s.id, vmid: s.vmid, is_suspended: 0 });
+      emitToServerOwnerAndAdmins(s, "vps:unsuspended", { id: s.id, vmid: s.vmid, is_suspended: 0 });
     }
 
     res.json({
@@ -3650,7 +4039,7 @@ app.post("/api/servers/:id/toggle-suspend", requireAuth, async (req, res, next) 
       audit(req.user.id, "server_suspend", `VPS #${s.id} (VMID ${s.vmid}) suspended via toggle.`, req);
       notifyVpsChanged(s.id, "suspend");
       if (typeof io !== "undefined" && io) {
-        io.emit("vps:suspended", { id: s.id, vmid: s.vmid, is_suspended: 1, reason });
+        emitToServerOwnerAndAdmins(s, "vps:suspended", { id: s.id, vmid: s.vmid, is_suspended: 1, reason });
       }
       return res.json({
         ok: true,
@@ -3671,7 +4060,7 @@ app.post("/api/servers/:id/toggle-suspend", requireAuth, async (req, res, next) 
       audit(req.user.id, "server_unsuspend", `VPS #${s.id} (VMID ${s.vmid}) unsuspended via toggle.`, req);
       notifyVpsChanged(s.id, "unsuspend");
       if (typeof io !== "undefined" && io) {
-        io.emit("vps:unsuspended", { id: s.id, vmid: s.vmid, is_suspended: 0 });
+        emitToServerOwnerAndAdmins(s, "vps:unsuspended", { id: s.id, vmid: s.vmid, is_suspended: 0 });
       }
       return res.json({
         ok: true,
@@ -3765,7 +4154,7 @@ app.post("/api/servers/:id/renew", requireAuth, async (req, res, next) => {
     notifyVpsChanged(s.id, "renew");
 
     if (typeof io !== "undefined" && io) {
-      io.emit("vps:renewed", {
+      emitToServerOwnerAndAdmins(s, "vps:renewed", {
         id: s.id,
         vmid: s.vmid,
         expires_at: newExpiresAt,
@@ -3774,7 +4163,7 @@ app.post("/api/servers/:id/renew", requireAuth, async (req, res, next) => {
         auto_unsuspended: autoUnsuspended
       });
       if (autoUnsuspended) {
-        io.emit("vps:unsuspended", { id: s.id, vmid: s.vmid, is_suspended: 0 });
+        emitToServerOwnerAndAdmins(s, "vps:unsuspended", { id: s.id, vmid: s.vmid, is_suspended: 0 });
       }
     }
 
@@ -3789,39 +4178,6 @@ app.post("/api/servers/:id/renew", requireAuth, async (req, res, next) => {
       new_expires_at: newExpiresAt,
       days_added: daysAdded
     });
-  } catch (e) { next(e); }
-});
-app.post("/api/servers/:id/snapshots", requireAuth, async (req, res, next) => {
-  try {
-    const s = ownedServer(req, Number(req.params.id));
-    const name = validateString(req.body.name, "Snapshot name", 40).replace(/[^a-zA-Z0-9_-]/g, "-");
-    const node = getNode(s.node_id);
-    await ensureServerPveNode(s, node);
-    const task = await pve(node, "POST", serverEndpoint(s, "/snapshot"), { snapname: name, description: "Created from Atyro Panel" });
-    audit(req.user.id, "snapshot_create", `${s.type}:${s.vmid} ${name}`, req);
-    notifyVpsChanged(s.id, "snapshot_create");
-    res.json({ ok: true, task });
-  } catch (e) { next(e); }
-});
-app.get("/api/servers/:id/snapshots", requireAuth, async (req, res, next) => {
-  try {
-    const s = ownedServer(req, Number(req.params.id));
-    const node = getNode(s.node_id);
-    await ensureServerPveNode(s, node);
-    const snapshots = await pve(node, "GET", serverEndpoint(s, "/snapshot"));
-    res.json({ snapshots });
-  } catch (e) { next(e); }
-});
-app.post("/api/servers/:id/snapshots/:name/rollback", requireAuth, async (req, res, next) => {
-  try {
-    const s = ownedServer(req, Number(req.params.id));
-    const name = validateString(req.params.name, "Snapshot name", 40);
-    const node = getNode(s.node_id);
-    await ensureServerPveNode(s, node);
-    const task = await pve(node, "POST", serverEndpoint(s, `/snapshot/${encodeURIComponent(name)}/rollback`), {});
-    audit(req.user.id, "snapshot_rollback", `${s.type}:${s.vmid} ${name}`, req);
-    notifyVpsChanged(s.id, "rollback");
-    res.json({ ok: true, task });
   } catch (e) { next(e); }
 });
 
@@ -3904,8 +4260,8 @@ app.post("/api/servers/:id/clone", requireAuth, requireAdmin, async (req, res, n
     }
 
     const ins = db.prepare(
-      "INSERT INTO servers (user_id, node_id, vmid, type, pve_node, name) VALUES (?, ?, ?, ?, ?, ?)"
-    ).run(targetUserId, s.node_id, newVmid, s.type, pveNode, name);
+      "INSERT INTO servers (user_id, node_id, vmid, type, pve_node, name, os_type, provision_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(targetUserId, s.node_id, newVmid, s.type, pveNode, name, s.os_type || "", s.provision_mode || "");
 
     audit(req.user.id, "server_clone", `Cloned ${s.type}:${s.vmid} to new ${s.type}:${newVmid} (${name})`, req);
 
@@ -3921,133 +4277,6 @@ app.post("/api/servers/:id/clone", requireAuth, requireAdmin, async (req, res, n
     if (String(e.message).includes("UNIQUE")) e.status = 409;
     next(e);
   }
-});
-
-app.get("/api/servers/:id/backups", requireAuth, async (req, res, next) => {
-  try {
-    const s = ownedServer(req, Number(req.params.id));
-    const node = getNode(s.node_id);
-    const pveNode = await ensureServerPveNode(s, node);
-
-    let storages = [];
-    try {
-      const stList = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/storage`);
-      if (Array.isArray(stList)) {
-        storages = stList.filter(st => {
-          const content = st.content || "";
-          return content.includes("backup") || st.type === "dir" || st.type === "nfs" || st.type === "pbs";
-        });
-        if (!storages.length) storages = stList.filter(st => st.active === 1);
-      }
-    } catch {}
-
-    const backups = [];
-    for (const st of storages) {
-      try {
-        const content = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/storage/${encodeURIComponent(st.storage)}/content?content=backup`);
-        if (Array.isArray(content)) {
-          for (const item of content) {
-            const vmidMatches = item.vmid != null ? Number(item.vmid) === s.vmid : (item.volid && item.volid.includes(`-${s.vmid}-`));
-            if (vmidMatches) {
-              backups.push({
-                volid: item.volid,
-                storage: st.storage,
-                format: item.format || item.volid.split(".").pop(),
-                size: item.size || 0,
-                ctime: item.ctime || 0,
-                notes: item.notes || item.comment || "",
-                vmid: s.vmid
-              });
-            }
-          }
-        }
-      } catch {}
-    }
-
-    backups.sort((a, b) => (b.ctime || 0) - (a.ctime || 0));
-
-    res.json({ backups, storages: storages.map(st => st.storage) });
-  } catch (e) { next(e); }
-});
-
-app.post("/api/servers/:id/backups", requireAuth, async (req, res, next) => {
-  try {
-    const s = ownedServer(req, Number(req.params.id));
-    const node = getNode(s.node_id);
-    const pveNode = await ensureServerPveNode(s, node);
-
-    const mode = ["snapshot", "suspend", "stop"].includes(req.body.mode) ? req.body.mode : "snapshot";
-    const compress = ["zstd", "gzip", "0"].includes(req.body.compress) ? req.body.compress : "zstd";
-    const storage = req.body.storage ? String(req.body.storage).trim() : "local";
-
-    const vzdumpParams = {
-      vmid: s.vmid,
-      mode: mode,
-      compress: compress,
-      storage: storage
-    };
-
-    const task = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/vzdump`, vzdumpParams);
-    audit(req.user.id, "server_backup", `Backup started for ${s.type}:${s.vmid} on ${storage} (${mode}/${compress})`, req);
-    res.json({ ok: true, task, message: `Backup task dispatched for ${s.name} (VMID ${s.vmid}).` });
-  } catch (e) { next(e); }
-});
-
-app.delete("/api/servers/:id/backups", requireAuth, async (req, res, next) => {
-  try {
-    const s = ownedServer(req, Number(req.params.id));
-    const node = getNode(s.node_id);
-    const pveNode = await ensureServerPveNode(s, node);
-
-    const volid = String(req.body.volid || req.query.volid || "").trim();
-    if (!volid) return res.status(400).json({ error: "Missing volid parameter." });
-
-    const [storage] = volid.split(":");
-    if (!storage) return res.status(400).json({ error: "Invalid volid format." });
-
-    if (!volid.includes(`-${s.vmid}-`)) {
-      return res.status(403).json({ error: "Backup volume does not belong to this server." });
-    }
-
-    await pve(node, "DELETE", `/nodes/${encodeURIComponent(pveNode)}/storage/${encodeURIComponent(storage)}/content/${encodeURIComponent(volid)}`);
-    audit(req.user.id, "backup_delete", `Deleted backup ${volid} for ${s.type}:${s.vmid}`, req);
-    res.json({ ok: true, message: "Backup volume deleted successfully." });
-  } catch (e) { next(e); }
-});
-
-app.post("/api/servers/:id/backups/restore", requireAuth, async (req, res, next) => {
-  try {
-    const s = ownedServer(req, Number(req.params.id));
-    const node = getNode(s.node_id);
-    const pveNode = await ensureServerPveNode(s, node);
-
-    const volid = String(req.body.volid || "").trim();
-    if (!volid) return res.status(400).json({ error: "Missing backup volid to restore." });
-
-    if (!volid.includes(`-${s.vmid}-`)) {
-      return res.status(403).json({ error: "Backup archive does not belong to this server." });
-    }
-
-    let upid;
-    if (s.type === "qemu") {
-      upid = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu`, {
-        vmid: s.vmid,
-        archive: volid,
-        force: 1
-      });
-    } else {
-      upid = await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/lxc`, {
-        vmid: s.vmid,
-        ostemplate: volid,
-        restore: 1,
-        force: 1
-      });
-    }
-
-    audit(req.user.id, "backup_restore", `Restored ${s.type}:${s.vmid} from ${volid}`, req);
-    notifyVpsChanged(s.id, "restore");
-    res.json({ ok: true, task: upid, message: `Restore task submitted for ${s.name} (VMID ${s.vmid}).` });
-  } catch (e) { next(e); }
 });
 
 async function waitForPveTask(node, pveNode, upid, maxWaitSec = 90, throwOnTimeout = false) {
@@ -5092,6 +5321,14 @@ app.post("/api/servers/:id/reinstall", requireAuth, async (req, res, next) => {
       }
     }
 
+    const newOsSlug = detectOsSlugFromText([req.body.templateName, req.body.ostemplate, req.body.templateId, s.name].filter(Boolean).join(" "));
+    const newProvMode = s.type === "qemu" ? "cloud-init" : "lxc";
+    const newOsLabel = req.body.templateName
+      ? String(req.body.templateName).replace(/^\[Template\]\s*/i, "").replace(/\s*\(VMID\s*\d+\)\s*$/i, "").trim()
+      : (req.body.ostemplate ? String(req.body.ostemplate).split("/").pop().trim() : "");
+    if (newOsSlug || newProvMode || newOsLabel) {
+      try { db.prepare("UPDATE servers SET os_type=?, provision_mode=?, os_label=COALESCE(NULLIF(?, ''), os_label) WHERE id=?").run(newOsSlug || s.os_type || "", newProvMode, newOsLabel, s.id); } catch (_) {}
+    }
     audit(req.user.id, "server_reinstall", `${s.type}:${s.vmid} (${s.name})`, req);
     res.json({
       ok: true,
@@ -5151,15 +5388,11 @@ app.get("/api/servers/:id/edit/options", requireAuth, async (req, res, next) => 
       console.warn(`[Edit Options] Live status fetch notice:`, stErr.message);
     }
 
-    // 3. Network bridges on node
-    let bridges = [];
-    try {
-      const net = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/network`);
-      if (Array.isArray(net)) {
-        bridges = net.filter(x => x.type === "bridge" || String(x.iface).startsWith("vmbr")).map(x => x.iface);
-      }
-    } catch {}
-    if (!bridges.length) bridges = ["vmbr0", "vmbr1"];
+    // 3 & 11. Live Network bridges, CPU models & Machine types directly from Proxmox VE
+    const nodeCaps = await fetchProxmoxNodeCapabilities(node, pveNode);
+    const bridges = nodeCaps.bridges.map(b => b.iface);
+    const cpuModels = nodeCaps.cpuModels;
+    const machineTypes = nodeCaps.machineTypes;
 
     // 4. Panel users (for admin re-assignment)
     let users = [];
@@ -5274,25 +5507,6 @@ app.get("/api/servers/:id/edit/options", requireAuth, async (req, res, next) => 
       } catch {}
     }
 
-    // 11. Standard Proxmox supported CPU models
-    const cpuModels = [
-      "host",
-      "kvm64",
-      "qemu64",
-      "x86-64-v2-AES",
-      "x86-64-v3",
-      "x86-64-v4",
-      "Broadwell",
-      "Haswell",
-      "Skylake-Client",
-      "Skylake-Server",
-      "Cascadelake-Server",
-      "EPYC",
-      "EPYC-Rome",
-      "EPYC-Milan",
-      "EPYC-Genoa"
-    ];
-
     const safeServerPayload = { ...row, pve_node: pveNode };
     if (req.user.role !== "admin") {
       delete safeServerPayload.host;
@@ -5304,6 +5518,7 @@ app.get("/api/servers/:id/edit/options", requireAuth, async (req, res, next) => 
       config,
       status,
       bridges,
+      bridgeDetails: nodeCaps.bridges,
       users,
       diskKey,
       currentDiskGb,
@@ -5315,6 +5530,7 @@ app.get("/api/servers/:id/edit/options", requireAuth, async (req, res, next) => 
       proxmoxName,
       guestIps,
       cpuModels,
+      machineTypes,
       fetchedAt: new Date().toISOString()
     });
   } catch (e) {
@@ -5393,7 +5609,7 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
         if (row.is_suspended && row.suspend_reason && row.suspend_reason.toLowerCase().includes("expired")) {
           db.prepare("UPDATE servers SET is_suspended = 0, suspended_at = NULL, suspend_reason = '' WHERE id = ?").run(id);
           if (typeof io !== "undefined" && io) {
-            io.emit("vps:unsuspended", { id: row.id, vmid: row.vmid, is_suspended: 0 });
+            emitToServerOwnerAndAdmins(row, "vps:unsuspended", { id: row.id, vmid: row.vmid, is_suspended: 0 });
           }
         }
       }
@@ -5406,7 +5622,7 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
       }
       if (row.type === "qemu") {
         if (req.body.sockets) {
-          configUpdate.sockets = Math.max(1, Math.min(8, Number(req.body.sockets)));
+          configUpdate.sockets = Math.max(1, Math.min(128, Number(req.body.sockets)));
         }
         if (req.body.cpu) {
           configUpdate.cpu = String(req.body.cpu).trim();
@@ -5474,7 +5690,9 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
         configUpdate.net0 = net0Str;
       } else {
         // QEMU
-        let net0Str = mac ? `virtio=${mac},bridge=${bridge}` : `virtio,bridge=${bridge}`;
+        const allowedNetModels = ["virtio", "e1000", "e1000e", "rtl8139", "vmxnet3", "ne2k_pci", "pcnet"];
+        const netModel = allowedNetModels.includes(req.body.netModel) ? req.body.netModel : "virtio";
+        let net0Str = mac ? `${netModel}=${mac},bridge=${bridge}` : `${netModel},bridge=${bridge}`;
         if (vlan) net0Str += `,tag=${vlan}`;
         if (firewall) net0Str += `,firewall=1`;
         if (netRate && netRate > 0) net0Str += `,rate=${netRate}`;
@@ -5602,7 +5820,23 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
         configUpdate.bios = String(req.body.bios).trim();
       }
       if (req.body.machine) {
-        configUpdate.machine = String(req.body.machine).trim();
+        const normMachine = normalizePveMachine(req.body.machine);
+        if (normMachine) configUpdate.machine = normMachine;
+      }
+      if (req.body.ostype) {
+        configUpdate.ostype = String(req.body.ostype).trim();
+      }
+      if (req.body.scsihw) {
+        configUpdate.scsihw = String(req.body.scsihw).trim();
+      }
+      if (req.body.tablet != null) {
+        configUpdate.tablet = (req.body.tablet === true || req.body.tablet === "true" || req.body.tablet === 1 || req.body.tablet === "1") ? 1 : 0;
+      }
+      if (req.body.protection != null) {
+        configUpdate.protection = (req.body.protection === true || req.body.protection === "true" || req.body.protection === 1 || req.body.protection === "1") ? 1 : 0;
+      }
+      if (typeof req.body.tags === "string") {
+        configUpdate.tags = req.body.tags.trim();
       }
     }
 
@@ -5757,7 +5991,7 @@ app.patch("/api/admin/settings", requireAuth, requireAdmin, (req, res) => {
 
   audit(req.user.id, "settings_update", "Updated site branding, background, registration & SEO settings", req);
   const updated = getSettings();
-  if (io) io.emit("settings:updated", { settings: updated });
+  if (io) io.to("authenticated").emit("settings:updated", { settings: updated });
   res.json({ ok: true, settings: updated, message: "Settings saved successfully." });
 });
 
@@ -5808,13 +6042,156 @@ app.post("/api/admin/settings/upload", requireAuth, requireAdmin, (req, res) => 
   }
 });
 
+app.get("/api/admin/version", requireAuth, requireAdmin, async (req, res) => {
+  const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+  const versionInfo = await fetchLatestPanelVersion({ forceRefresh });
+  res.json({ version: versionInfo });
+});
+
 app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
+  const usersCount = db.prepare("SELECT COUNT(*) AS count FROM users").get().count;
+  const activeUsersCount = db.prepare("SELECT COUNT(*) AS count FROM users WHERE active=1").get().count;
+  const disabledUsersCount = Math.max(0, usersCount - activeUsersCount);
+  const nodesRows = db.prepare("SELECT * FROM nodes ORDER BY id DESC").all();
+  const serversCount = db.prepare("SELECT COUNT(*) AS count FROM servers").get().count;
+  const suspendedCount = db.prepare("SELECT COUNT(*) AS count FROM servers WHERE is_suspended=1").get().count;
+  const enabledNodes = nodesRows.filter(n => n.enabled);
+  const disabledNodesCount = Math.max(0, nodesRows.length - enabledNodes.length);
+
+  let memUsed = 0;
+  let memTotal = 0;
+  let diskUsed = 0;
+  let diskTotal = 0;
+  const offlineNodes = [];
+  const nodeHealth = [];
+  const failedTasks = [];
+
+  const forceVersionRefresh = req.query.refreshVersion === "1";
+  const [versionInfo] = await Promise.all([
+    fetchLatestPanelVersion({ forceRefresh: forceVersionRefresh }),
+    Promise.allSettled(nodesRows.map(async (node) => {
+      if (!node.enabled) {
+        nodeHealth.push({ id: node.id, name: node.name, host: node.host, port: node.port, enabled: false, online: false, status: "disabled", error: "Node disabled by administrator" });
+        return;
+      }
+      try {
+        const [nodesList, tasksList] = await Promise.all([
+          pve(node, "GET", "/nodes", undefined, { timeout: 4500 }),
+          pve(node, "GET", "/cluster/tasks", undefined, { timeout: 3500 }).catch(() => [])
+        ]);
+        let nodeMemUsed = 0, nodeMemTotal = 0, nodeCpuSum = 0, nodeOnlineCount = 0, pveNodeNames = [];
+        if (Array.isArray(nodesList) && nodesList.length) {
+          for (const p of nodesList) {
+            memUsed += Number(p.mem || 0);
+            memTotal += Number(p.maxmem || 0);
+            diskUsed += Number(p.disk || 0);
+            diskTotal += Number(p.maxdisk || 0);
+            nodeMemUsed += Number(p.mem || 0);
+            nodeMemTotal += Number(p.maxmem || 0);
+            if (p.cpu !== undefined && p.cpu !== null) nodeCpuSum += Number(p.cpu || 0) * 100;
+            if (p.node) pveNodeNames.push(p.node);
+            if (p.status !== "offline") nodeOnlineCount++;
+          }
+        }
+        nodeHealth.push({
+          id: node.id,
+          name: node.name,
+          host: node.host,
+          port: node.port,
+          enabled: true,
+          online: true,
+          status: "online",
+          pveNodes: pveNodeNames.length || 1,
+          cpuPct: nodeOnlineCount > 0 ? Number((nodeCpuSum / Math.max(1, nodesList.length)).toFixed(1)) : 0,
+          memUsed: nodeMemUsed,
+          memTotal: nodeMemTotal
+        });
+        if (Array.isArray(tasksList)) {
+          for (const t of tasksList) {
+            const st = String(t.status || "").trim();
+            if (st && st.toUpperCase() !== "OK" && st.toLowerCase() !== "unknown") {
+              failedTasks.push({
+                nodeId: node.id,
+                nodeName: node.name,
+                pveNode: t.node || pveNodeNames[0] || node.name,
+                type: t.type || "task",
+                status: st,
+                upid: t.upid || "",
+                starttime: t.starttime || 0,
+                user: t.user || ""
+              });
+            }
+          }
+        }
+      } catch (err) {
+        const errMsg = String(err?.message || "Connection failed or timed out").slice(0, 260);
+        offlineNodes.push({ id: node.id, name: node.name, host: node.host, port: node.port, error: errMsg });
+        nodeHealth.push({ id: node.id, name: node.name, host: node.host, port: node.port, enabled: true, online: false, status: "offline", error: errMsg });
+      }
+    }))
+  ]);
+
+  failedTasks.sort((a, b) => Number(b.starttime || 0) - Number(a.starttime || 0));
+
+  let totalIps = 0;
+  let availableIps = 0;
+  let templatesCount = 0;
+  let depletedTemplates = [];
+  try {
+    totalIps = db.prepare("SELECT COUNT(*) AS c FROM template_ips").get().c;
+    availableIps = db.prepare("SELECT COUNT(*) AS c FROM template_ips WHERE status='available'").get().c;
+    templatesCount = db.prepare("SELECT COUNT(*) AS c FROM vm_templates").get().c;
+    depletedTemplates = db.prepare(`
+      SELECT t.id, t.name, n.name AS node_name, COUNT(i.id) AS total_ips,
+             SUM(CASE WHEN i.status='available' THEN 1 ELSE 0 END) AS avail_ips
+      FROM vm_templates t
+      LEFT JOIN nodes n ON n.id = t.node_id
+      INNER JOIN template_ips i ON i.template_id = t.id
+      GROUP BY t.id
+      HAVING total_ips > 0 AND avail_ips = 0
+    `).all();
+  } catch {}
+
+  const recentLogs = db.prepare("SELECT a.*,u.username FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30").all();
+  const errorAuditLogs = db.prepare(`
+    SELECT a.*, u.username
+    FROM audit_logs a
+    LEFT JOIN users u ON u.id=a.user_id
+    WHERE lower(a.action) LIKE '%fail%'
+       OR lower(a.action) LIKE '%error%'
+       OR lower(a.action) LIKE '%denied%'
+       OR lower(a.action) LIKE '%invalid%'
+       OR lower(a.action) LIKE '%block%'
+       OR lower(a.action) LIKE '%suspend%'
+    ORDER BY a.id DESC
+    LIMIT 12
+  `).all();
+
   res.json({
-    users: db.prepare("SELECT COUNT(*) AS count FROM users").get().count,
-    nodes: db.prepare("SELECT COUNT(*) AS count FROM nodes").get().count,
-    servers: db.prepare("SELECT COUNT(*) AS count FROM servers").get().count,
-    enabledNodes: db.prepare("SELECT COUNT(*) AS count FROM nodes WHERE enabled=1").get().count,
-    recentLogs: db.prepare("SELECT a.*,u.username FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30").all()
+    version: versionInfo,
+    users: usersCount,
+    activeUsers: activeUsersCount,
+    disabledUsers: disabledUsersCount,
+    nodes: nodesRows.length,
+    servers: serversCount,
+    suspendedServers: suspendedCount,
+    enabledNodes: enabledNodes.length,
+    disabledNodes: disabledNodesCount,
+    offlineNodes,
+    nodeHealth,
+    failedTasks: failedTasks.slice(0, 10),
+    depletedTemplates,
+    errorAuditLogs,
+    capacity: {
+      memUsed,
+      memTotal,
+      diskUsed,
+      diskTotal,
+      totalIps,
+      availableIps,
+      templatesCount
+    },
+    recentLogs
   });
 });
 app.get("/api/admin/users", requireAuth, requireAdmin, (req, res) => {
@@ -5908,15 +6285,17 @@ app.patch("/api/admin/users/:id", requireAuth, requireAdmin, async (req, res, ne
       newHash = await bcrypt.hash(p, 12);
     }
 
+    const securityChanged = (newHash !== target.password_hash) || (newRole !== target.role) || (Number(newActive) !== Number(target.active));
     db.prepare(`
       UPDATE users SET
         username = ?,
         email = ?,
         password_hash = ?,
         role = ?,
-        active = ?
+        active = ?,
+        session_version = COALESCE(session_version, 1) + ?
       WHERE id = ?
-    `).run(newUsername, newEmail, newHash, newRole, newActive, id);
+    `).run(newUsername, newEmail, newHash, newRole, newActive, securityChanged ? 1 : 0, id);
 
     audit(req.user.id, "user_edit", `Edited user #${id} (${newUsername}, role: ${newRole}, active: ${newActive})`, req);
     const updated = db.prepare("SELECT * FROM users WHERE id=?").get(id);
@@ -5948,7 +6327,7 @@ app.delete("/api/admin/users/:id", requireAuth, requireAdmin, (req, res, next) =
 });
 
 app.get("/api/nodes/health", requireAuth, requireAdmin, (req, res) => {
-  const nodes = db.prepare("SELECT id, name, host, port, enabled FROM nodes WHERE enabled = 1").all();
+  const nodes = db.prepare("SELECT id, name, host, port, enabled, muted, location, country_code FROM nodes WHERE enabled = 1").all();
   const list = nodes.map(n => {
     const h = nodeHealthState.get(n.id);
     return {
@@ -5956,6 +6335,9 @@ app.get("/api/nodes/health", requireAuth, requireAdmin, (req, res) => {
       name: n.name,
       host: n.host,
       port: n.port,
+      muted: Boolean(n.muted),
+      location: n.location || "",
+      country_code: n.country_code || "",
       status: h ? h.status : "unknown",
       reason: h ? h.reason : null,
       message: h ? h.message : null,
@@ -5966,7 +6348,7 @@ app.get("/api/nodes/health", requireAuth, requireAdmin, (req, res) => {
 });
 
 app.get("/api/admin/nodes", requireAuth, requireAdmin, (req, res) => {
-  const nodes = db.prepare("SELECT id,name,host,port,token_id,tls_verify,enabled,created_at FROM nodes ORDER BY id DESC").all();
+  const nodes = db.prepare("SELECT id,name,host,port,token_id,tls_verify,enabled,muted,location,country_code,created_at FROM nodes ORDER BY id DESC").all();
   res.json({ nodes });
 });
 app.post("/api/admin/nodes", requireAuth, requireAdmin, async (req, res, next) => {
@@ -5975,6 +6357,9 @@ app.post("/api/admin/nodes", requireAuth, requireAdmin, async (req, res, next) =
     const rawHost = validateString(req.body.host, "Node host", 320);
     const tokenId = validateString(req.body.tokenId, "API token ID", 180);
     const tokenSecret = validateString(req.body.tokenSecret, "API token secret", 300);
+    const location = String(req.body.location || "").trim().slice(0, 80);
+    const countryCode = normalizeCountryCode(req.body.countryCode || req.body.country_code);
+    const muted = (req.body.muted === true || req.body.muted === "true" || req.body.muted === 1 || req.body.muted === "1") ? 1 : 0;
 
     const dup = db.prepare("SELECT id FROM nodes WHERE name = ? COLLATE NOCASE").get(name);
     if (dup) {
@@ -5994,7 +6379,8 @@ app.post("/api/admin/nodes", requireAuth, requireAdmin, async (req, res, next) =
       token_id: tokenId,
       token_secret_enc: tokenSecretEnc,
       tls_verify: tlsVerify,
-      enabled: 1
+      enabled: 1,
+      muted
     };
 
     // Verify connectivity and auto-resolve Cloudflare proxy HTTPS port BEFORE inserting into SQLite
@@ -6003,8 +6389,8 @@ app.post("/api/admin/nodes", requireAuth, requireAdmin, async (req, res, next) =
     const finalPort = Number(candidateNode.port || requestedPort);
     const portSwitched = finalPort !== requestedPort;
 
-    const result = db.prepare("INSERT INTO nodes(name,host,port,token_id,token_secret_enc,tls_verify) VALUES(?,?,?,?,?,?)")
-      .run(name, normalized.host, finalPort, tokenId, tokenSecretEnc, tlsVerify);
+    const result = db.prepare("INSERT INTO nodes(name,host,port,token_id,token_secret_enc,tls_verify,muted,location,country_code) VALUES(?,?,?,?,?,?,?,?,?)")
+      .run(name, normalized.host, finalPort, tokenId, tokenSecretEnc, tlsVerify, muted, location, countryCode);
     const savedNode = db.prepare("SELECT * FROM nodes WHERE id=?").get(result.lastInsertRowid);
     markNodeOnline(savedNode);
 
@@ -6064,7 +6450,7 @@ async function updateNodeHandler(req, res, next) {
     const node = db.prepare("SELECT * FROM nodes WHERE id=?").get(id);
     if (!node) return res.status(404).json({ error: "Node not found." });
 
-    // If only toggling enabled:
+    // If only toggling enabled or muted:
     const bodyKeys = Object.keys(req.body);
     if (bodyKeys.length === 1 && typeof req.body.enabled !== "undefined") {
       const enabledVal = req.body.enabled === true || req.body.enabled === 1 ? 1 : 0;
@@ -6072,6 +6458,14 @@ async function updateNodeHandler(req, res, next) {
       invalidateNodeVmCache(id);
       audit(req.user.id, "node_toggle", `Node ${id} (${node.name}) enabled=${enabledVal}`, req);
       return res.json({ ok: true, message: `Node ${enabledVal ? "enabled" : "disabled"}.` });
+    }
+    if (bodyKeys.length === 1 && typeof req.body.muted !== "undefined") {
+      const mutedVal = req.body.muted === true || req.body.muted === "true" || req.body.muted === 1 || req.body.muted === "1" ? 1 : 0;
+      db.prepare("UPDATE nodes SET muted=? WHERE id=?").run(mutedVal, id);
+      const h = nodeHealthState.get(id);
+      if (h) h.muted = Boolean(mutedVal);
+      audit(req.user.id, "node_mute", `Node ${id} (${node.name}) muted=${mutedVal}`, req);
+      return res.json({ ok: true, muted: Boolean(mutedVal), message: mutedVal ? `Down notifications muted for "${node.name}".` : `Down notifications unmuted for "${node.name}".` });
     }
 
     // Full node update:
@@ -6082,6 +6476,11 @@ async function updateNodeHandler(req, res, next) {
     const tokenId = validateString(req.body.tokenId || node.token_id, "API token ID", 180);
     const tlsVerify = typeof req.body.tlsVerify !== "undefined" ? (req.body.tlsVerify === true || req.body.tlsVerify === "true" || req.body.tlsVerify === 1 ? 1 : 0) : node.tls_verify;
     const enabled = typeof req.body.enabled !== "undefined" ? (req.body.enabled === true || req.body.enabled === "true" || req.body.enabled === 1 ? 1 : 0) : node.enabled;
+    const muted = typeof req.body.muted !== "undefined" ? (req.body.muted === true || req.body.muted === "true" || req.body.muted === 1 || req.body.muted === "1" ? 1 : 0) : (node.muted ? 1 : 0);
+    const location = typeof req.body.location !== "undefined" ? String(req.body.location || "").trim().slice(0, 80) : (node.location || "");
+    const countryCode = typeof req.body.countryCode !== "undefined" || typeof req.body.country_code !== "undefined"
+      ? normalizeCountryCode(req.body.countryCode ?? req.body.country_code)
+      : (node.country_code || "");
 
     let tokenSecretEnc = node.token_secret_enc;
     if (req.body.tokenSecret && typeof req.body.tokenSecret === "string" && req.body.tokenSecret.trim()) {
@@ -6089,7 +6488,7 @@ async function updateNodeHandler(req, res, next) {
     }
 
     // Verify Proxmox connection with updated credentials (supports Cloudflare proxy auto-port resolution)
-    const updatedNode = { ...node, name, host: normalized.host, port: requestedPort, token_id: tokenId, token_secret_enc: tokenSecretEnc, tls_verify: tlsVerify };
+    const updatedNode = { ...node, name, host: normalized.host, port: requestedPort, token_id: tokenId, token_secret_enc: tokenSecretEnc, tls_verify: tlsVerify, muted };
     await pve(updatedNode, "GET", "/version", undefined, { skipHealthAlert: true });
     const finalPort = Number(updatedNode.port || requestedPort);
 
@@ -6103,9 +6502,9 @@ async function updateNodeHandler(req, res, next) {
 
     db.prepare(`
       UPDATE nodes 
-      SET name=?, host=?, port=?, token_id=?, token_secret_enc=?, tls_verify=?, enabled=?
+      SET name=?, host=?, port=?, token_id=?, token_secret_enc=?, tls_verify=?, enabled=?, muted=?, location=?, country_code=?
       WHERE id=?
-    `).run(name, normalized.host, finalPort, tokenId, tokenSecretEnc, tlsVerify, enabled, id);
+    `).run(name, normalized.host, finalPort, tokenId, tokenSecretEnc, tlsVerify, enabled, muted, location, countryCode, id);
 
     markNodeOnline({ ...updatedNode, id, port: finalPort });
     invalidateNodeVmCache(id);
@@ -6227,7 +6626,7 @@ app.post("/api/admin/nodes/:id/shell", requireAuth, requireAdmin, consoleRateLim
 app.get("/api/admin/nodes/:id/details", requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
-    const node = db.prepare("SELECT id, name, host, port, token_id, tls_verify, enabled, created_at, token_secret_enc FROM nodes WHERE id=?").get(id);
+    const node = db.prepare("SELECT id, name, host, port, token_id, tls_verify, enabled, muted, location, country_code, created_at, token_secret_enc FROM nodes WHERE id=?").get(id);
     if (!node) return res.status(404).json({ error: "Node not found." });
 
     // 1. Resolve internal PVE node name (with short in-memory cache)
@@ -6316,6 +6715,9 @@ app.get("/api/admin/nodes/:id/details", requireAuth, requireAdmin, async (req, r
         token_id: node.token_id,
         tls_verify: node.tls_verify,
         enabled: node.enabled,
+        muted: Boolean(node.muted),
+        location: node.location || "",
+        country_code: node.country_code || "",
         created_at: node.created_at
       },
       pveNode,
@@ -6586,65 +6988,8 @@ app.get("/api/admin/servers/create/options", requireAuth, requireAdmin, async (r
       }
     }
 
-    // 7. Network Bridges: Real live interfaces from Proxmox
-    let bridges = [];
-    try {
-      const net = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/network`);
-      if (Array.isArray(net)) {
-        bridges = net
-          .filter(x => x.type === "bridge" || String(x.iface).startsWith("vmbr"))
-          .map(x => ({
-            iface: x.iface,
-            cidr: x.cidr || (x.address ? `${x.address}/${x.netmask || '24'}` : ""),
-            address: x.address || "",
-            gateway: x.gateway || "",
-            ports: x.bridge_ports || "",
-            active: x.active === 1 || x.active === true || x.exists === 1,
-            comment: x.comments || x.comment || ""
-          }));
-      }
-    } catch {}
-    if (bridges.length === 0) {
-      bridges = [{ iface: "vmbr0", cidr: "", gateway: "", ports: "", active: true, comment: "" }];
-    }
-    // Sort so vmbr0 or bridge with active gateway is first
-    bridges.sort((a, b) => {
-      if (a.gateway && !b.gateway) return -1;
-      if (!a.gateway && b.gateway) return 1;
-      return a.iface.localeCompare(b.iface);
-    });
-
-    // 8. CPU Models: Query real supported CPU capabilities from Proxmox VE
-    let pveCpuModels = [];
-    try {
-      const caps = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/capabilities/qemu/cpu`);
-      if (Array.isArray(caps)) {
-        pveCpuModels = caps.map(c => ({
-          name: c.name,
-          vendor: c.vendor || "",
-          custom: c.custom === 1
-        }));
-      }
-    } catch {}
-
-    const standardCpus = [
-      { name: "host", desc: "host (Host CPU passthrough - Maximum performance & AES-NI)" },
-      { name: "x86-64-v2-AES", desc: "x86-64-v2-AES (Recommended for cluster migration)" },
-      { name: "x86-64-v3", desc: "x86-64-v3 (AVX, AVX2, modern instructions)" },
-      { name: "kvm64", desc: "kvm64 (Proxmox standard universal compatibility)" },
-      { name: "qemu64", desc: "qemu64 (QEMU default)" },
-      { name: "max", desc: "max (All features supported by host)" }
-    ];
-
-    const cpuModels = [...standardCpus];
-    for (const p of pveCpuModels) {
-      if (!cpuModels.some(c => c.name === p.name)) {
-        cpuModels.push({
-          name: p.name,
-          desc: `${p.name} ${p.vendor ? `(${p.vendor})` : ''}`
-        });
-      }
-    }
+    // 7 & 8. Live Network Bridges, CPU Models & Machine Types from Proxmox VE
+    const { bridges, cpuModels, machineTypes } = await fetchProxmoxNodeCapabilities(node, pveNode);
 
     // 9. Check Datastore permissions
     let datastorePermissionRequired = false;
@@ -6675,6 +7020,7 @@ app.get("/api/admin/servers/create/options", requireAuth, requireAdmin, async (r
       vztmplStorages,
       allStorages,
       cpuModels,
+      machineTypes,
       bridges,
       datastorePermissionRequired
     });
@@ -6723,7 +7069,7 @@ app.post("/api/admin/servers/create", requireAuth, requireAdmin, async (req, res
 
     // CPU Specifications
     const cores = Math.max(1, Math.min(128, Number(req.body.cores || 2)));
-    const sockets = Math.max(1, Math.min(8, Number(req.body.sockets || 1)));
+    const sockets = Math.max(1, Math.min(128, Number(req.body.sockets || 1)));
     const cpu = validateString(req.body.cpu || "host", "CPU Model", 50);
     const numa = req.body.numa === true || req.body.numa === "true" || req.body.numa === 1 || req.body.numa === "1";
 
@@ -6736,20 +7082,22 @@ app.post("/api/admin/servers/create", requireAuth, requireAdmin, async (req, res
     const diskSize = Math.max(1, Math.min(50000, Number(req.body.disk || req.body.diskSize || req.body.disk_size || 25)));
     const storage = validateString(req.body.storage || "local-lvm", "Storage", 50);
     const diskBus = ["scsi", "virtio", "sata", "ide"].includes(req.body.diskBus) ? req.body.diskBus : "scsi";
-    const diskCache = ["none", "writeback", "writethrough", "directsync"].includes(req.body.diskCache) ? req.body.diskCache : "none";
+    const diskCache = ["none", "writeback", "writethrough", "directsync", "unsafe"].includes(req.body.diskCache) ? req.body.diskCache : "none";
     const discard = req.body.discard !== false && req.body.discard !== "false" && req.body.discard !== 0;
     const ssd = req.body.ssd !== false && req.body.ssd !== "false" && req.body.ssd !== 0;
     const iothread = req.body.iothread !== false && req.body.iothread !== "false" && req.body.iothread !== 0;
 
     // QEMU System Options
-    const machine = req.body.machine === "i440fx" ? "i440fx" : "q35";
+    const machine = normalizePveMachine(req.body.machine) || "q35";
     const bios = req.body.bios === "ovmf" ? "ovmf" : "seabios";
-    const vga = ["std", "serial0", "virtio", "qxl"].includes(req.body.vga) ? req.body.vga : "std";
-    const scsihw = ["virtio-scsi-single", "virtio-scsi", "lsi", "megaraid", "pvscsi"].includes(req.body.scsihw) ? req.body.scsihw : "virtio-scsi-single";
+    const allowedVgas = ["std", "virtio", "virtio-gl", "qxl", "qxl2", "qxl3", "qxl4", "vmware", "cirrus", "serial0", "serial1", "serial2", "serial3", "none"];
+    const vga = allowedVgas.includes(req.body.vga) ? req.body.vga : "std";
+    const rawScsiHw = req.body.scsihw === "virtio-scsi" ? "virtio-scsi-pci" : (req.body.scsihw === "megaraid" ? "megasas" : req.body.scsihw);
+    const scsihw = ["virtio-scsi-single", "virtio-scsi-pci", "lsi", "lsi53c810", "megasas", "pvscsi"].includes(rawScsiHw) ? rawScsiHw : "virtio-scsi-single";
 
     // Network & IP Settings
     const bridge = validateString(req.body.bridge || "vmbr0", "Bridge", 30);
-    const netModel = ["virtio", "e1000", "vmxnet3", "rtl8139"].includes(req.body.netModel) ? req.body.netModel : "virtio";
+    const netModel = ["virtio", "e1000", "e1000e", "rtl8139", "vmxnet3", "ne2k_pci", "pcnet"].includes(req.body.netModel) ? req.body.netModel : "virtio";
     const netifName = req.body.netifName && typeof req.body.netifName === "string" ? req.body.netifName.trim() : "eth0";
     const vlan = req.body.vlan ? Number(req.body.vlan) : null;
     const mac = req.body.mac && typeof req.body.mac === "string" && req.body.mac.trim() ? req.body.mac.trim() : null;
@@ -6903,7 +7251,8 @@ app.post("/api/admin/servers/create", requireAuth, requireAdmin, async (req, res
       } else {
         // Provision from ISO or Blank Disk
         const isoVolid = req.body.iso || req.body.isoVolid || "";
-        const osType = req.body.osType && ["l26", "win11", "win10", "other"].includes(req.body.osType) ? req.body.osType : "l26";
+        const allowedOsTypes = ["l26", "l24", "win11", "win10", "win8", "win7", "w2k8", "w2k3", "solaris", "other"];
+        const osType = req.body.osType && allowedOsTypes.includes(req.body.osType) ? req.body.osType : "l26";
 
         let net0Qemu = `${netModel}`;
         if (mac) net0Qemu += `=${mac}`;
@@ -7044,14 +7393,37 @@ app.post("/api/admin/servers/create", requireAuth, requireAdmin, async (req, res
       }
     }
 
+    // Detect real OS slug, display label & provision mode (Cloud-Init vs ISO vs LXC)
+    let createdOsSlug = detectOsSlugFromText([req.body.templateName, req.body.templateVolid, req.body.iso, req.body.isoVolid, req.body.osType, name].filter(Boolean).join(" "));
+    const createdProvMode = type === "lxc" ? "lxc" : (provisionMethod === "template" ? "cloud-init" : "iso");
+    let createdOsLabel = "";
+    if (provisionMethod === "iso") {
+      const rawIso = String(req.body.isoVolid || req.body.iso || "").trim();
+      const mIso = rawIso.match(/([^/:]+\.iso)/i);
+      createdOsLabel = mIso ? mIso[1] : rawIso.split("/").pop();
+    } else if (req.body.templateName) {
+      createdOsLabel = String(req.body.templateName).replace(/^\[Template\]\s*/i, "").replace(/\s*\(VMID\s*\d+\)\s*$/i, "").trim();
+    } else if (req.body.templateVolid || req.body.templateId) {
+      const rawTmpl = String(req.body.templateVolid || req.body.templateId || "").trim();
+      createdOsLabel = rawTmpl.includes("/") ? rawTmpl.split("/").pop() : rawTmpl;
+    }
+    if (!createdOsSlug && type === "qemu" && provisionMethod === "template" && req.body.templateId) {
+      try {
+        const tCfg = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/qemu/${Number(req.body.templateId)}/config`, undefined, { timeout: 2500 });
+        createdOsSlug = detectOsSlugFromConfig(tCfg, name);
+        if (!createdOsLabel && tCfg?.name) createdOsLabel = String(tCfg.name).trim();
+      } catch (_) {}
+    }
+    if (!createdOsSlug) createdOsSlug = type === "qemu" && String(req.body.osType || "").startsWith("win") ? "windows" : "linux";
+
     // Insert newly created server into panel SQLite database with duration & expiry
     const result = db.prepare(`
-      INSERT INTO servers(user_id, node_id, vmid, type, pve_node, name, expires_at, duration_days)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(userId, nodeId, vmid, type, pveNode, name, serverExpiresAt, serverDurationDays);
+      INSERT INTO servers(user_id, node_id, vmid, type, pve_node, name, expires_at, duration_days, os_type, provision_mode, os_label)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(userId, nodeId, vmid, type, pveNode, name, serverExpiresAt, serverDurationDays, createdOsSlug, createdProvMode, createdOsLabel);
 
     audit(req.user.id, "server_create", `${type}:${vmid} (${name}) created for user ${user.username}`, req);
-    io.emit("vps:list_changed");
+    io.to("authenticated").emit("vps:list_changed");
     setTimeout(pollLiveMetrics, 300);
 
     res.status(201).json({
@@ -7169,9 +7541,22 @@ app.post("/api/admin/servers/assign", requireAuth, requireAdmin, async (req, res
       return res.status(409).json({ error: `This VPS (VMID ${vmid}) is already assigned to this user.` });
     }
 
-    const result = db.prepare("INSERT INTO servers(user_id,node_id,vmid,type,pve_node,name) VALUES(?,?,?,?,?,?)").run(userId,nodeId,vmid,type,pveNode,name);
+    // Read-only inspect Proxmox /config ONLY to cache OS icon & Cloud-Init/ISO badge (NEVER alters Proxmox VM config)
+    let assignOs = "", assignMode = type === "lxc" ? "lxc" : "", assignLabel = "";
+    try {
+      const assignCfg = await pve(node, "GET", `/nodes/${encodeURIComponent(pveNode)}/${type}/${vmid}/config`, undefined, { timeout: 2500 });
+      assignOs = detectOsSlugFromConfig(assignCfg, name);
+      assignMode = detectProvisionModeFromConfig(assignCfg, type) || assignMode;
+      if (type === "qemu" && (!assignOs || assignOs === "linux")) {
+        const agentOs = await probeQemuAgentOs(node, pveNode, vmid);
+        if (agentOs.slug) assignOs = agentOs.slug;
+        if (agentOs.label) assignLabel = agentOs.label;
+      }
+    } catch (_) {}
+
+    const result = db.prepare("INSERT INTO servers(user_id,node_id,vmid,type,pve_node,name,os_type,provision_mode,os_label) VALUES(?,?,?,?,?,?,?,?,?)").run(userId,nodeId,vmid,type,pveNode,name,assignOs,assignMode,assignLabel);
     audit(req.user.id, "server_assign", `${type}:${vmid} (node: ${pveNode}) to user ${userId}`, req);
-    io.emit("vps:list_changed");
+    io.to("authenticated").emit("vps:list_changed");
     setTimeout(pollLiveMetrics, 300);
     res.status(201).json({ ok: true, id: result.lastInsertRowid, pve_node: pveNode, type });
   } catch (e) {
@@ -7190,7 +7575,7 @@ app.delete("/api/admin/servers/:id/assignment", requireAuth, requireAdmin, (req,
     }
     db.prepare("DELETE FROM servers WHERE id=?").run(sId);
     audit(req.user.id, "server_unassign", `${existing.type}:${existing.vmid} (${existing.name || 'unnamed'}) removed from user #${existing.user_id} (${existing.username || 'unknown'})`, req);
-    io.emit("vps:list_changed");
+    io.to("authenticated").emit("vps:list_changed");
     setTimeout(pollLiveMetrics, 300);
     res.json({ ok: true, name: existing.name, vmid: existing.vmid, type: existing.type, username: existing.username });
   } catch (e) { next(e); }
@@ -7322,8 +7707,8 @@ async function destroyVpsHandler(req, res, next) {
       req
     );
 
-    io.emit("vps:deleted", { id: s.id, vmid: s.vmid, name: s.name });
-    io.emit("vps:list_changed");
+    emitToServerOwnerAndAdmins(s, "vps:deleted", { id: s.id, vmid: s.vmid, name: s.name });
+    io.to("authenticated").emit("vps:list_changed");
     setTimeout(pollLiveMetrics, 300);
 
     res.json({
@@ -7670,7 +8055,7 @@ app.post("/api/admin/templates", requireAuth, requireAdmin, async (req, res, nex
     if (!node) return res.status(404).json({ error: "Proxmox node not found." });
 
     const cores = Math.max(1, Math.min(128, Number(req.body.cores || 2)));
-    const sockets = Math.max(1, Math.min(8, Number(req.body.sockets || 1)));
+    const sockets = Math.max(1, Math.min(128, Number(req.body.sockets || 1)));
     const cpu = validateString(req.body.cpu || "host", "CPU Model", 50);
     const numa = req.body.numa ? 1 : 0;
     const memory = Math.max(256, Math.min(1048576, Number(req.body.memory || 2048)));
@@ -7697,8 +8082,8 @@ app.post("/api/admin/templates", requireAuth, requireAdmin, async (req, res, nex
     const unprivileged = req.body.unprivileged !== false && req.body.unprivileged !== 0 ? 1 : 0;
     const nesting = req.body.nesting !== false && req.body.nesting !== 0 ? 1 : 0;
     const qemuAgent = req.body.qemu_agent !== false && req.body.qemu_agent !== 0 ? 1 : 0;
-    const scsihw = ["virtio-scsi-single", "virtio-scsi", "lsi", "megaraid", "pvscsi"].includes(req.body.scsihw) ? req.body.scsihw : "virtio-scsi-single";
-    const machine = req.body.machine === "i440fx" ? "i440fx" : "q35";
+    const scsihw = ["virtio-scsi-single", "virtio-scsi-pci", "lsi", "lsi53c810", "megasas", "pvscsi"].includes(req.body.scsihw) ? req.body.scsihw : "virtio-scsi-single";
+    const machine = normalizePveMachine(req.body.machine) || "q35";
     const bios = req.body.bios === "ovmf" ? "ovmf" : "seabios";
     const vga = ["std", "serial0", "virtio", "qxl"].includes(req.body.vga) ? req.body.vga : "std";
     const ciUser = typeof req.body.ci_user === "string" && req.body.ci_user.trim() ? req.body.ci_user.trim() : (typeof req.body.ciUser === "string" && req.body.ciUser.trim() ? req.body.ciUser.trim() : "root");
@@ -7779,7 +8164,7 @@ app.put("/api/admin/templates/:id", requireAuth, requireAdmin, async (req, res, 
       ? (req.body.template_source !== undefined ? String(req.body.template_source).trim() : (existing.template_source || "custom"))
       : (req.body.template_source ? validateString(req.body.template_source, "Template image/source", 250) : existing.template_source);
     const cores = Math.max(1, Math.min(128, Number(req.body.cores || existing.cores)));
-    const sockets = Math.max(1, Math.min(8, Number(req.body.sockets || existing.sockets)));
+    const sockets = Math.max(1, Math.min(128, Number(req.body.sockets || existing.sockets)));
     const cpu = validateString(req.body.cpu || existing.cpu, "CPU Model", 50);
     const numa = req.body.numa != null ? (req.body.numa ? 1 : 0) : existing.numa;
     const memory = Math.max(256, Math.min(1048576, Number(req.body.memory || existing.memory)));
@@ -7806,7 +8191,7 @@ app.put("/api/admin/templates/:id", requireAuth, requireAdmin, async (req, res, 
     const unprivileged = req.body.unprivileged != null ? (req.body.unprivileged ? 1 : 0) : existing.unprivileged;
     const nesting = req.body.nesting != null ? (req.body.nesting ? 1 : 0) : existing.nesting;
     const qemuAgent = req.body.qemu_agent != null ? (req.body.qemu_agent ? 1 : 0) : existing.qemu_agent;
-    const scsihw = req.body.scsihw ? (["virtio-scsi-single", "virtio-scsi", "lsi", "megaraid", "pvscsi"].includes(req.body.scsihw) ? req.body.scsihw : existing.scsihw) : existing.scsihw;
+    const scsihw = req.body.scsihw ? (["virtio-scsi-single", "virtio-scsi-pci", "lsi", "lsi53c810", "megasas", "pvscsi"].includes(req.body.scsihw) ? req.body.scsihw : existing.scsihw) : existing.scsihw;
     const machine = req.body.machine ? (req.body.machine === "i440fx" ? "i440fx" : "q35") : existing.machine;
     const bios = req.body.bios ? (req.body.bios === "ovmf" ? "ovmf" : "seabios") : existing.bios;
     const vga = req.body.vga ? (["std", "serial0", "virtio", "qxl"].includes(req.body.vga) ? req.body.vga : existing.vga) : existing.vga;
@@ -7998,8 +8383,8 @@ function resolveTemplateDeploySpecs(body = {}, template) {
   let sockets = template.sockets || 1;
   if (rawSockets !== undefined && rawSockets !== null && String(rawSockets).trim() !== "") {
     const parsedSockets = Number(rawSockets);
-    if (!Number.isFinite(parsedSockets) || parsedSockets < 1 || parsedSockets > 8) {
-      throw err400("Invalid CPU sockets value. Must be between 1 and 8.");
+    if (!Number.isFinite(parsedSockets) || parsedSockets < 1 || parsedSockets > 128) {
+      throw err400("Invalid CPU sockets value. Must be between 1 and 128.");
     }
     sockets = Math.round(parsedSockets);
   }
@@ -8223,7 +8608,10 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
       if (specs.balloon > 0) configUpdate.balloon = specs.balloon;
       if (template.onboot) configUpdate.onboot = 1;
       if (template.qemu_agent) configUpdate.agent = 1;
-      if (template.machine) configUpdate.machine = template.machine;
+      if (template.machine) {
+        const normMachine = normalizePveMachine(template.machine);
+        if (normMachine) configUpdate.machine = normMachine;
+      }
       if (template.bios) configUpdate.bios = template.bios;
       if (template.scsihw) configUpdate.scsihw = template.scsihw;
       if (template.vga) configUpdate.vga = template.vga;
@@ -8232,7 +8620,17 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
       if (template.search_domain) configUpdate.searchdomain = template.search_domain;
       if (template.nameservers) configUpdate.nameserver = template.nameservers;
 
-      await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/config`, configUpdate);
+      try {
+        await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/config`, configUpdate);
+      } catch (cfgErr) {
+        if (configUpdate.machine && /machine|q35|pc|parameter verification/i.test(String(cfgErr.message || ""))) {
+          const retryCfg = { ...configUpdate };
+          delete retryCfg.machine;
+          await pve(node, "POST", `/nodes/${encodeURIComponent(pveNode)}/qemu/${vmid}/config`, retryCfg);
+        } else {
+          throw cfgErr;
+        }
+      }
 
       // Resize disk if requested disk size > base template disk size
       try {
@@ -8344,10 +8742,12 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
     const deployExplicitExpiresAt = req.body.expires_at || null;
     const { expires_at: deployExpiresAt, duration_days: deployDurDays } = computeServerExpiry(deployDurationDays, deployExplicitExpiresAt, template.default_duration_days || 0);
 
+    const deployOsSlug = detectOsSlugFromText([template.name, template.ostemplate, name].filter(Boolean).join(" ")) || "linux";
+    const deployProvMode = template.type === "qemu" ? "cloud-init" : "lxc";
     const sRes = db.prepare(`
-      INSERT INTO servers(user_id, node_id, vmid, type, pve_node, name, expires_at, duration_days)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(userId, template.node_id, vmid, template.type, pveNode, name, deployExpiresAt, deployDurDays);
+      INSERT INTO servers(user_id, node_id, vmid, type, pve_node, name, expires_at, duration_days, os_type, provision_mode)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(userId, template.node_id, vmid, template.type, pveNode, name, deployExpiresAt, deployDurDays, deployOsSlug, deployProvMode);
     const newServerId = sRes.lastInsertRowid;
 
     // 5. Permanently mark IP as USED with complete tracking details
@@ -8372,7 +8772,7 @@ app.post("/api/admin/templates/:id/deploy", requireAuth, requireAdmin, async (re
       `${template.type.toUpperCase()}:${vmid} (${name}) created from template "${template.name}" (${specsSummary}${specsCustomized ? " [Custom Specs]" : ""}) with dedicated IP ${allocatedIp.ip_address} for user ${user.username}`,
       req
     );
-    io.emit("vps:list_changed");
+    io.to("authenticated").emit("vps:list_changed");
     setTimeout(pollLiveMetrics, 300);
 
     res.status(201).json({
@@ -8629,17 +9029,11 @@ app.get("/api/admin/api-keys/docs", requireAuth, requireAdmin, (req, res) => {
         items: [
           { method: "GET", path: "/api/dashboard", desc: "List all virtual servers, status, IP, and summary statistics", scopes: ["vps:read", "*"] },
           { method: "GET", path: "/api/servers/:id/status", desc: "Get live runtime status, CPU/RAM/Disk metrics for a VPS", scopes: ["vps:read", "*"] },
-          { method: "GET", path: "/api/servers/:id/config", desc: "Get full Proxmox VM/CT hardware configuration", scopes: ["vps:read", "*"] },
+          { method: "GET", path: "/api/servers/:id/config", desc: "Get Proxmox VM/CT hardware summary (full raw config for administrators)", scopes: ["vps:read", "*"] },
+          { method: "GET", path: "/api/servers/:id/raw-config", desc: "Get full raw Proxmox VM/CT configuration parameters (Administrator only)", scopes: ["vps:read", "*"] },
           { method: "POST", path: "/api/servers/:id/action", desc: "Execute power action: { action: 'start' | 'stop' | 'reboot' | 'reset' | 'shutdown' }", scopes: ["vps:power", "vps:write", "*"] },
           { method: "POST", path: "/api/servers/:id/termproxy", desc: "Generate live WebSocket xterm.js / noVNC console credentials", scopes: ["vps:write", "*"] },
           { method: "GET", path: "/api/servers/:id/rrd", desc: "Get RRD performance historical graph points (cpu, memory, disk, net)", scopes: ["vps:read", "*"] },
-          { method: "GET", path: "/api/servers/:id/snapshots", desc: "List all snapshots for a VPS", scopes: ["vps:read", "*"] },
-          { method: "POST", path: "/api/servers/:id/snapshots", desc: "Create snapshot: { snapname: 'snap1', description: 'desc' }", scopes: ["vps:write", "*"] },
-          { method: "POST", path: "/api/servers/:id/snapshots/:name/rollback", desc: "Rollback VPS to selected snapshot", scopes: ["vps:write", "*"] },
-          { method: "DELETE", path: "/api/servers/:id/snapshots/:name", desc: "Delete snapshot", scopes: ["vps:write", "*"] },
-          { method: "GET", path: "/api/servers/:id/backups", desc: "List all Proxmox vzdump backup files for this server", scopes: ["vps:read", "*"] },
-          { method: "POST", path: "/api/servers/:id/backups", desc: "Trigger immediate Proxmox vzdump backup job: { mode: 'snapshot', compress: 'zstd' }", scopes: ["vps:write", "*"] },
-          { method: "POST", path: "/api/servers/:id/backups/restore", desc: "Restore VPS from backup archive: { volid: 'local:backup/...' }", scopes: ["vps:write", "*"] },
           { method: "POST", path: "/api/servers/:id/resize", desc: "Live resize specs: { cores: 4, memory: 4096, diskSize: 50 }", scopes: ["vps:write", "*"] },
           { method: "POST", path: "/api/servers/:id/suspend", desc: "One-click suspend VPS (powers off VM & locks user access): { reason: '...' }", scopes: ["vps:write", "*"] },
           { method: "POST", path: "/api/servers/:id/unsuspend", desc: "One-click unsuspend VPS (restores user access)", scopes: ["vps:write", "*"] },
@@ -8757,6 +9151,12 @@ function handleIdentityLookup(provider, externalId, req, res, next) {
       WHERE ui.provider = ? AND ui.provider_user_id = ?
     `).get(provider, externalId);
 
+    if (!req.apiKey && req.user.role !== "admin") {
+      if (!identityRow || identityRow.user_id !== req.user.id) {
+        return res.status(403).json({ error: "Access denied. Insufficient permissions to inspect another user's identity." });
+      }
+    }
+
     if (!identityRow) {
       return res.status(404).json({
         ok: false,
@@ -8765,11 +9165,6 @@ function handleIdentityLookup(provider, externalId, req, res, next) {
         provider_user_id: externalId,
         error: `No panel user is mapped to ${provider} ID: ${externalId}. Account is not linked.`
       });
-    }
-
-    // Role-based access control: Non-admins can only look up their own linked identities
-    if (!req.apiKey && req.user.role !== "admin" && identityRow.user_id !== req.user.id) {
-      return res.status(403).json({ error: "Access denied. Insufficient permissions to inspect another user's identity." });
     }
 
     const servers = db.prepare(`
@@ -8856,6 +9251,10 @@ app.get("/api/identity/permanent/:permanent_id", requireAuth, (req, res, next) =
     const permanentId = String(req.params.permanent_id || "").trim();
     if (!permanentId) return res.status(400).json({ error: "Missing permanent_id parameter." });
 
+    if (!req.apiKey && req.user.role !== "admin" && permanentId !== req.user.uuid) {
+      return res.status(403).json({ error: "Access denied. Insufficient permissions." });
+    }
+
     const userRow = db.prepare(`
       SELECT id, uuid, username, email, role, active, created_at, avatar_url
       FROM users
@@ -8864,10 +9263,6 @@ app.get("/api/identity/permanent/:permanent_id", requireAuth, (req, res, next) =
 
     if (!userRow) {
       return res.status(404).json({ ok: false, found: false, error: `No user found with permanent ID: ${permanentId}` });
-    }
-
-    if (!req.apiKey && req.user.role !== "admin" && userRow.id !== req.user.id) {
-      return res.status(403).json({ error: "Access denied. Insufficient permissions." });
     }
 
     const servers = db.prepare(`
@@ -9179,7 +9574,7 @@ app.post("/api/identity/verify-link", requireAuth, (req, res, next) => {
 
     audit(targetUserId, "identity.linked", `Successfully linked ${provider} account (${providerUsername || providerUserId})`, req);
 
-    io.emit("identity:linked", {
+    io.to(`user_${targetUserId}`).to("admins").emit("identity:linked", {
       user_id: targetUserId,
       permanent_id: targetUser.uuid,
       provider,
@@ -9233,7 +9628,7 @@ app.post("/api/identity/unlink", requireAuth, (req, res, next) => {
 
     audit(targetUserId, "identity.unlinked", `Unlinked ${provider} identity (${existing.provider_username || existing.provider_user_id})`, req);
 
-    io.emit("identity:unlinked", {
+    io.to(`user_${targetUserId}`).to("admins").emit("identity:unlinked", {
       user_id: targetUserId,
       provider
     });
@@ -9279,7 +9674,7 @@ app.post("/api/admin/users/:id/identities/link", requireAuth, requireAdmin, (req
 
     audit(userId, "identity.admin_linked", `Admin ${req.user.username} manually linked ${provider}:${providerUserId} (${providerUsername})`, req);
 
-    io.emit("identity:linked", { user_id: userId, provider, provider_user_id: providerUserId, provider_username: providerUsername });
+    io.to(`user_${userId}`).to("admins").emit("identity:linked", { user_id: userId, provider, provider_user_id: providerUserId, provider_username: providerUsername });
 
     res.json({ ok: true, message: `Successfully linked ${provider} identity.` });
   } catch (e) {
@@ -9340,6 +9735,10 @@ app.get("/api/users/email/:email", requireAuth, (req, res, next) => {
     const email = String(req.params.email || "").trim().toLowerCase();
     if (!email) return res.status(400).json({ ok: false, error: "Email parameter is required." });
 
+    if (!req.apiKey && req.user.role !== "admin" && email !== String(req.user.email || "").toLowerCase()) {
+      return res.status(403).json({ error: "Access denied." });
+    }
+
     const user = db.prepare(`
       SELECT id, uuid, username, email, role, active, created_at, avatar_url
       FROM users
@@ -9348,10 +9747,6 @@ app.get("/api/users/email/:email", requireAuth, (req, res, next) => {
 
     if (!user) {
       return res.status(404).json({ ok: false, found: false, error: `No user found with email: ${email}` });
-    }
-
-    if (!req.apiKey && req.user.role !== "admin" && user.id !== req.user.id) {
-      return res.status(403).json({ error: "Access denied." });
     }
 
     const servers = getEnrichedUserServers(user.id);
@@ -9380,6 +9775,15 @@ app.get("/api/users/lookup", requireAuth, (req, res, next) => {
       return res.status(400).json({ ok: false, error: "Please provide ?email=, ?username=, or ?id= query parameter." });
     }
 
+    if (!req.apiKey && req.user.role !== "admin") {
+      const selfEmail = String(req.user.email || "").toLowerCase();
+      const selfUsername = String(req.user.username || "").toLowerCase();
+      const isSelf = (!email || email === selfEmail) && (!username || username === selfUsername) && (!userId || userId === req.user.id);
+      if (!isSelf) {
+        return res.status(403).json({ error: "Access denied." });
+      }
+    }
+
     let user = null;
     if (email) {
       user = db.prepare("SELECT id, uuid, username, email, role, active, created_at, avatar_url FROM users WHERE LOWER(email) = ?").get(email);
@@ -9391,10 +9795,6 @@ app.get("/api/users/lookup", requireAuth, (req, res, next) => {
 
     if (!user) {
       return res.status(404).json({ ok: false, found: false, error: "User not found." });
-    }
-
-    if (!req.apiKey && req.user.role !== "admin" && user.id !== req.user.id) {
-      return res.status(403).json({ error: "Access denied." });
     }
 
     const servers = getEnrichedUserServers(user.id);
@@ -9517,12 +9917,11 @@ app.get("/api/application/users/:id", requireAuth, (req, res, next) => {
 app.get("/api/users/:id/servers", requireAuth, (req, res, next) => {
   try {
     const id = Number(req.params.id);
-    const u = db.prepare("SELECT id, username, email FROM users WHERE id = ?").get(id);
-    if (!u) return res.status(404).json({ error: "User not found." });
-
-    if (!req.apiKey && req.user.role !== "admin" && u.id !== req.user.id) {
+    if (!req.apiKey && req.user.role !== "admin" && id !== req.user.id) {
       return res.status(403).json({ error: "Access denied." });
     }
+    const u = db.prepare("SELECT id, username, email FROM users WHERE id = ?").get(id);
+    if (!u) return res.status(404).json({ error: "User not found." });
 
     const servers = getEnrichedUserServers(u.id);
     res.json({
@@ -9719,7 +10118,6 @@ function buildSeoAeoAgoContext(req) {
     "One-Click OS Reinstall with Cloud-Init Static IP, SSH Keys & Disk Preservation",
     "Real-Time CPU, Memory (RAM), Disk I/O & Network Telemetry via WebSockets",
     "Browser-Based noVNC Graphical Console & xterm.js SSH Web Terminal",
-    "VM Snapshots, Instant Rollback, and Proxmox VZDump Backups",
     "Dedicated IPv4/IPv6 Pool Allocation & Custom Deploy-Time Specs",
     "Multi-Node Cluster & Cloudflare Proxied API Support",
     "Scoped REST API Keys & Discord OAuth2 + 2FA Account Security"
@@ -9786,7 +10184,7 @@ function buildSeoAeoAgoContext(req) {
             "name": `Which virtualization types and features does ${siteName} support?`,
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": `${siteName} supports both full KVM (QEMU) virtual machines and lightweight LXC containers with automated Cloud-Init OS reinstallation, IPv4/IPv6 network management, snapshots, VZDump backups, live hardware rescaling, and browser noVNC/SSH consoles.`
+              "text": `${siteName} supports both full KVM (QEMU) virtual machines and lightweight LXC containers with automated Cloud-Init OS reinstallation, IPv4/IPv6 network management, live hardware rescaling, and browser noVNC/SSH consoles.`
             }
           },
           {
@@ -9931,7 +10329,7 @@ function buildSeoAeoAgoContext(req) {
     name_for_human: siteTitle,
     name_for_model: siteName.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "vps_control_panel",
     description_for_human: aeoDesc,
-    description_for_model: `${siteTitle} — ${aeoDesc}. Features KVM/QEMU and LXC VPS provisioning, Cloud-Init OS reinstallation, snapshots, backups, web noVNC/SSH console, live telemetry, and scoped REST API automation.`,
+    description_for_model: `${siteTitle} — ${aeoDesc}. Features KVM/QEMU and LXC VPS provisioning, Cloud-Init OS reinstallation, web noVNC/SSH console, live telemetry, and scoped REST API automation.`,
     auth: { type: "none" },
     logo_url: absIcon || undefined,
     legal_info_url: canonicalUrl
@@ -9994,6 +10392,197 @@ app.get("/.well-known/ai-plugin.json", (req, res) => {
   res.json(ctx.aiPluginJson);
 });
 
+function resolvePageUser(req) {
+  const uid = req.session?.user?.id;
+  if (!uid) return null;
+  const row = db.prepare("SELECT * FROM users WHERE id=? AND active=1").get(uid);
+  if (!row) return null;
+  if (!req.session.csrf) {
+    req.session.csrf = crypto.randomBytes(32).toString("hex");
+  }
+  return safeUser(row);
+}
+
+function renderEjsView(req, res, viewPath, opts = {}) {
+  const seoCtx = buildSeoAeoAgoContext(req);
+  const settings = getSettings();
+  const user = opts.user !== undefined ? opts.user : resolvePageUser(req);
+  const csrfToken = req.session?.csrf || "";
+  const allowRegistration = settings.allow_registration === "1" || settings.allow_registration === true || settings.allow_registration === "true";
+
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
+  res.setHeader("Link", `<${seoCtx.origin}/llms.txt>; rel="alternate"; type="text/plain"; title="LLMs.txt"`);
+
+  return res.render(viewPath, {
+    seoCtx,
+    seoJsonLd: seoCtx.jsonLd,
+    settings,
+    user,
+    csrfToken,
+    allowRegistration,
+    pageTitle: opts.pageTitle || seoCtx.siteTitle,
+    noindex: Boolean(opts.noindex),
+    portalMode: opts.portalMode || "user",
+    activeTab: opts.activeTab || "overview",
+    initialStats: opts.initialStats || null,
+    clientCtx: {
+      page: opts.pageId || "overview",
+      portalMode: opts.portalMode || "user",
+      user,
+      csrfToken,
+      settings,
+      serverId: opts.serverId || null,
+      nodeId: opts.nodeId || null,
+      tab: opts.tab || null
+    }
+  });
+}
+
+function requirePageAuth(req, res, next) {
+  if (!isSetupLocked()) {
+    return res.redirect("/setup");
+  }
+  const user = resolvePageUser(req);
+  if (!user) {
+    return res.redirect("/login");
+  }
+  req.pageUser = user;
+  next();
+}
+
+function requirePageAdmin(req, res, next) {
+  return requirePageAuth(req, res, () => {
+    if (req.pageUser.role !== "admin") {
+      return res.redirect("/");
+    }
+    next();
+  });
+}
+
+// --- Dedicated Auth EJS Views ---
+app.get("/setup", (req, res) => {
+  if (isSetupLocked()) return res.redirect("/login");
+  return renderEjsView(req, res, "auth/setup", { pageId: "setup", user: null, noindex: true });
+});
+
+app.get("/login", (req, res) => {
+  if (!isSetupLocked()) return res.redirect("/setup");
+  const user = resolvePageUser(req);
+  if (user) return res.redirect(user.role === "admin" ? "/admin" : "/");
+  const seoCtx = buildSeoAeoAgoContext(req);
+  return renderEjsView(req, res, "auth/login", { pageId: "login", pageTitle: `Sign In — ${seoCtx.siteTitle}`, user: null, noindex: true });
+});
+
+app.get("/register", (req, res) => {
+  if (!isSetupLocked()) return res.redirect("/setup");
+  const user = resolvePageUser(req);
+  if (user) return res.redirect(user.role === "admin" ? "/admin" : "/");
+  return renderEjsView(req, res, "auth/register", { pageId: "register", user: null, noindex: true });
+});
+
+app.get("/forgot-password", (req, res) => {
+  return renderEjsView(req, res, "auth/forgot-password", { pageId: "forgot-password", user: null, noindex: true });
+});
+
+app.get("/2fa", (req, res) => {
+  return renderEjsView(req, res, "auth/2fa", { pageId: "2fa", user: null, noindex: true });
+});
+
+// --- Dedicated User EJS Views ---
+app.get(["/", "/overview"], (req, res) => {
+  if (!isSetupLocked()) return res.redirect("/setup");
+  const user = resolvePageUser(req);
+  if (!user) {
+    // Serve SEO-complete login view cleanly on root URL for unauthenticated browsers & crawlers
+    return renderEjsView(req, res, "auth/login", { pageId: "login", user: null, noindex: false });
+  }
+  return renderEjsView(req, res, "user/overview", { pageId: "overview", portalMode: "user", activeTab: "overview", user });
+});
+
+app.get("/servers", requirePageAuth, (req, res) => {
+  return renderEjsView(req, res, "user/servers", { pageId: "servers", portalMode: "user", activeTab: "servers", user: req.pageUser });
+});
+
+app.get("/servers/:id", requirePageAuth, (req, res) => {
+  return renderEjsView(req, res, "user/server-detail", {
+    pageId: "vps",
+    portalMode: req.pageUser.role === "admin" && req.headers.referer?.includes("/admin") ? "admin" : "user",
+    activeTab: "servers",
+    serverId: Number(req.params.id),
+    tab: req.query.tab ? String(req.query.tab) : null,
+    user: req.pageUser
+  });
+});
+
+app.get("/profile", requirePageAuth, (req, res) => {
+  return renderEjsView(req, res, "user/profile", { pageId: "profile", portalMode: "user", activeTab: "profile", user: req.pageUser });
+});
+
+// --- Dedicated Admin EJS Views ---
+app.get(["/admin", "/admin/overview"], requirePageAdmin, (req, res) => {
+  const initialStats = {
+    servers: db.prepare("SELECT COUNT(*) AS count FROM servers").get().count,
+    nodes: db.prepare("SELECT COUNT(*) AS count FROM nodes").get().count,
+    users: db.prepare("SELECT COUNT(*) AS count FROM users").get().count,
+    panelVersion: PANEL_VERSION
+  };
+  return renderEjsView(req, res, "admin/overview", { pageId: "admin-overview", portalMode: "admin", activeTab: "overview", initialStats, user: req.pageUser });
+});
+
+app.get("/admin/nodes", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/nodes", { pageId: "nodes", portalMode: "admin", activeTab: "nodes", user: req.pageUser });
+});
+
+app.get("/admin/nodes/:id", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/node-detail", {
+    pageId: "node-details",
+    portalMode: "admin",
+    activeTab: "nodes",
+    nodeId: Number(req.params.id),
+    tab: req.query.tab ? String(req.query.tab) : "overview",
+    user: req.pageUser
+  });
+});
+
+app.get("/admin/servers", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/servers", { pageId: "admin-servers", portalMode: "admin", activeTab: "servers", user: req.pageUser });
+});
+
+app.get("/admin/create-vps", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/create-vps", { pageId: "create-vps", portalMode: "admin", activeTab: "create-vps", user: req.pageUser });
+});
+
+app.get("/admin/assign", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/assign", { pageId: "assign", portalMode: "admin", activeTab: "assign", user: req.pageUser });
+});
+
+app.get("/admin/templates", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/templates", { pageId: "templates", portalMode: "admin", activeTab: "templates", user: req.pageUser });
+});
+
+app.get("/admin/users", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/users", { pageId: "users", portalMode: "admin", activeTab: "users", user: req.pageUser });
+});
+
+app.get("/admin/tasks", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/tasks", { pageId: "tasks", portalMode: "admin", activeTab: "tasks", user: req.pageUser });
+});
+
+app.get("/admin/api-keys", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/api-keys", { pageId: "api-keys", portalMode: "admin", activeTab: "api-keys", user: req.pageUser });
+});
+
+app.get("/admin/logs", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/audit-logs", { pageId: "logs", portalMode: "admin", activeTab: "logs", user: req.pageUser });
+});
+
+app.get("/admin/settings", requirePageAdmin, (req, res) => {
+  return renderEjsView(req, res, "admin/settings", { pageId: "settings", portalMode: "admin", activeTab: "settings", user: req.pageUser });
+});
+
 app.get("*", (req, res) => {
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ error: "API endpoint not found." });
@@ -10001,53 +10590,9 @@ app.get("*", (req, res) => {
   if (req.path.includes(".") && !req.path.endsWith(".html")) {
     return res.status(404).type("text/plain").send("Not Found");
   }
-
-  try {
-    const rawHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
-    const ctx = buildSeoAeoAgoContext(req);
-    const eSiteName = escapeHtmlMeta(ctx.siteName);
-    const eSiteTitle = escapeHtmlMeta(ctx.siteTitle);
-    const eAeoDesc = escapeHtmlMeta(ctx.aeoDesc);
-    const eKeywords = escapeHtmlMeta(ctx.keywords);
-    const eCanonical = escapeHtmlMeta(ctx.canonicalUrl);
-    const eOgImg = escapeHtmlMeta(ctx.absOgImage);
-    const eFavicon = escapeHtmlMeta(ctx.absFavicon);
-    const eIconImg = escapeHtmlMeta(ctx.absIcon);
-    const initial = escapeHtmlMeta((ctx.siteName.trim()[0] || "A").toUpperCase());
-    const brandHtml = ctx.absIcon
-      ? `<img class="brand-logo-img" src="${eIconImg}" alt="${eSiteName}"><span>${eSiteName}</span>`
-      : `<span class="brand-mark">${initial}</span><span>${eSiteName}</span>`;
-
-    const noscriptSeoHtml = `<noscript><main style="max-width:860px;margin:40px auto;padding:24px;font-family:Inter,sans-serif;color:#f4f4f5"><h1>${eSiteTitle}</h1><p>${eAeoDesc}</p><section><h2>Key Capabilities</h2><ul>${ctx.featureList.map(f => `<li>${escapeHtmlMeta(f)}</li>`).join("")}</ul></section><section><h2>Frequently Asked Questions</h2>${ctx.jsonLd["@graph"][3].mainEntity.map(qa => `<h3>${escapeHtmlMeta(qa.name)}</h3><p>${escapeHtmlMeta(qa.acceptedAnswer.text)}</p>`).join("")}</section></main></noscript>`;
-
-    let html = rawHtml
-      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${eSiteTitle}</title>`)
-      .replace(/<meta name="description"[^>]*>/i, `<meta name="description" content="${eAeoDesc}" id="metaDescription">`)
-      .replace(/<meta name="keywords"[^>]*>/i, `<meta name="keywords" content="${eKeywords}" id="metaKeywords">`)
-      .replace(/<meta name="application-name"[^>]*>/i, `<meta name="application-name" content="${eSiteTitle}" id="metaAppName">`)
-      .replace(/<link rel="canonical"[^>]*>/i, `<link rel="canonical" href="${eCanonical}" id="canonicalLink">`)
-      .replace(/<meta property="og:site_name"[^>]*>/i, `<meta property="og:site_name" content="${eSiteName}" id="ogSiteName">`)
-      .replace(/<meta property="og:url"[^>]*>/i, `<meta property="og:url" content="${eCanonical}" id="ogUrl">`)
-      .replace(/<meta property="og:title"[^>]*>/i, `<meta property="og:title" content="${eSiteTitle}" id="ogTitle">`)
-      .replace(/<meta property="og:description"[^>]*>/i, `<meta property="og:description" content="${eAeoDesc}" id="ogDescription">`)
-      .replace(/<meta property="og:image"[^>]*>/i, `<meta property="og:image" content="${eOgImg}" id="ogImage">`)
-      .replace(/<meta name="twitter:title"[^>]*>/i, `<meta name="twitter:title" content="${eSiteTitle}" id="twitterTitle">`)
-      .replace(/<meta name="twitter:description"[^>]*>/i, `<meta name="twitter:description" content="${eAeoDesc}" id="twitterDescription">`)
-      .replace(/<meta name="twitter:image"[^>]*>/i, `<meta name="twitter:image" content="${eOgImg}" id="twitterImage">`)
-      .replace(/<link rel="icon"[^>]*>/i, eFavicon ? `<link rel="icon" href="${eFavicon}" id="siteFaviconLink">` : '<link rel="icon" href="data:," id="siteFaviconLink">')
-      .replace(/<script type="application\/ld\+json" id="seoJsonLd">[\s\S]*?<\/script>/i, `<script type="application/ld+json" id="seoJsonLd">${serializeSafeJsonLd(ctx.jsonLd)}</script>`)
-      .replace(/<div class="brand"><span class="brand-mark">[\s\S]*?<\/div>/i, `<div class="brand">${brandHtml}</div>`)
-      .replace(/<!-- SSR_NOSCRIPT_SEO -->/i, noscriptSeoHtml);
-
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0");
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Expires", "0");
-    res.setHeader("Link", `<${ctx.origin}/llms.txt>; rel="alternate"; type="text/plain"; title="LLMs.txt"`);
-    res.send(html);
-  } catch (err) {
-    res.sendFile(path.join(__dirname, "index.html"));
-  }
+  const user = resolvePageUser(req);
+  if (!user) return res.redirect("/login");
+  return res.redirect(user.role === "admin" ? "/admin" : "/");
 });
 
 function sanitizeErrorForNonAdmin(err, status) {
@@ -10370,6 +10915,16 @@ async function pollClusterTasks() {
   }
 }
 
+function emitToServerOwnerAndAdmins(serverOrId, event, payload) {
+  if (typeof io === "undefined" || !io) return;
+  const row = typeof serverOrId === "object" && serverOrId !== null
+    ? serverOrId
+    : db.prepare("SELECT id, user_id FROM servers WHERE id=?").get(Number(serverOrId));
+  io.to("admins").emit(event, payload);
+  if (row && row.user_id) io.to(`user_${row.user_id}`).emit(event, payload);
+  if (row && row.id) io.to(`vps_${row.id}`).emit(event, payload);
+}
+
 function notifyVpsChanged(serverId, action = "action") {
   const row = db.prepare("SELECT user_id, node_id FROM servers WHERE id=?").get(serverId);
   if (row && row.node_id) invalidateNodeVmCache(row.node_id);
@@ -10402,8 +10957,11 @@ function authenticateSocket(socket) {
   }
   if (!sessionUserId) return null;
 
-  const current = db.prepare("SELECT id, username, email, role, active FROM users WHERE id=?").get(sessionUserId);
+  const current = db.prepare("SELECT id, username, email, role, active, session_version FROM users WHERE id=?").get(sessionUserId);
   if (!current || !current.active) return null;
+  if (req && req.session && req.session.user && Number(req.session.user.sv || 1) !== Number(current.session_version || 1)) {
+    return null;
+  }
 
   socket.userId = current.id;
   socket.userRole = current.role;
@@ -10527,7 +11085,7 @@ async function checkExpiredServers() {
         notifyVpsChanged(s.id, "suspend");
 
         if (typeof io !== "undefined" && io) {
-          io.emit("vps:suspended", {
+          emitToServerOwnerAndAdmins(s, "vps:suspended", {
             id: s.id,
             vmid: s.vmid,
             is_suspended: 1,
@@ -10691,16 +11249,43 @@ function setupConsoleWebSocket() {
       }
 
       if (parsed.pathname === "/ws/console") {
-        wssConsole.handleUpgrade(req, socket, head, (ws) => {
-          wssConsole.emit("connection", ws, req);
+        sessionMiddleware(req, {}, () => {
+          const sessionId = parsed.searchParams.get("session");
+          const sData = sessionId ? activeConsoleSessions.get(sessionId) : null;
+          if (!sData || !req.session?.user?.id || Number(req.session.user.id) !== Number(sData.userId)) {
+            socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+          wssConsole.handleUpgrade(req, socket, head, (ws) => {
+            wssConsole.emit("connection", ws, req);
+          });
         });
       } else if (parsed.pathname === "/ws/node-shell") {
-        wssNodeShell.handleUpgrade(req, socket, head, (ws) => {
-          wssNodeShell.emit("connection", ws, req);
+        sessionMiddleware(req, {}, () => {
+          const sessionId = parsed.searchParams.get("session");
+          const sData = sessionId ? activeNodeShellSessions.get(sessionId) : null;
+          if (!sData || !req.session?.user?.id || Number(req.session.user.id) !== Number(sData.userId)) {
+            socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+          wssNodeShell.handleUpgrade(req, socket, head, (ws) => {
+            wssNodeShell.emit("connection", ws, req);
+          });
         });
       } else if (parsed.pathname === "/ws/vnc") {
-        wssVnc.handleUpgrade(req, socket, head, (ws) => {
-          wssVnc.emit("connection", ws, req);
+        sessionMiddleware(req, {}, () => {
+          const sessionId = parsed.searchParams.get("session");
+          const sData = sessionId ? activeVncSessions.get(sessionId) : null;
+          if (!sData || !req.session?.user?.id || Number(req.session.user.id) !== Number(sData.userId)) {
+            socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+          wssVnc.handleUpgrade(req, socket, head, (ws) => {
+            wssVnc.emit("connection", ws, req);
+          });
         });
       }
     } catch (err) {

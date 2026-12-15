@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover">
+<meta name="theme-color" content="#09090b">
+<title><%= pageTitle || seoCtx.siteTitle %></title>
+<meta name="description" content="<%= seoCtx.aeoDesc %>" id="metaDescription">
+<meta name="keywords" content="<%= seoCtx.keywords %>" id="metaKeywords">
+<meta name="robots" content="<%= typeof noindex !== 'undefined' && noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' %>">
+<meta name="googlebot" content="<%= typeof noindex !== 'undefined' && noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' %>">
+<meta name="application-name" content="<%= seoCtx.siteTitle %>" id="metaAppName">
+<link rel="canonical" href="<%= seoCtx.canonicalUrl %>" id="canonicalLink">
+<link rel="alternate" type="text/plain" title="LLMs.txt" href="/llms.txt">
+<link rel="alternate" type="text/plain" title="LLMs Full Context" href="/llms-full.txt">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="en_US">
+<meta property="og:site_name" content="<%= seoCtx.siteName %>" id="ogSiteName">
+<meta property="og:url" content="<%= seoCtx.canonicalUrl %>" id="ogUrl">
+<meta property="og:title" content="<%= pageTitle || seoCtx.siteTitle %>" id="ogTitle">
+<meta property="og:description" content="<%= seoCtx.aeoDesc %>" id="ogDescription">
+<meta property="og:image" content="<%= seoCtx.absOgImage %>" id="ogImage">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="<%= pageTitle || seoCtx.siteTitle %>" id="twitterTitle">
+<meta name="twitter:description" content="<%= seoCtx.aeoDesc %>" id="twitterDescription">
+<meta name="twitter:image" content="<%= seoCtx.absOgImage %>" id="twitterImage">
+<script type="application/ld+json" id="seoJsonLd"><%- JSON.stringify(seoJsonLd || {}).replace(/</g, "\\u003c") %></script>
+<link rel="icon" type="image/png" href="<%= seoCtx.absFavicon || 'https://i.imgur.com/G93UzrB.png' %>" id="siteFaviconLink">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/xterm/css/xterm.css?v=5.3.0">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css">
+<link rel="stylesheet" href="/assets/theme.css?v=22">
+<script>
+  try {
+    if (localStorage.getItem("atyro_theme") === "light") {
+      document.documentElement.classList.add("convoy-light");
+      var tm = document.querySelector('meta[name="theme-color"]');
+      if (tm) tm.setAttribute("content", "#f1f5f9");
+    }
+    if (localStorage.getItem("atyro_sidebar_collapsed") === "1") document.documentElement.classList.add("sidebar-is-collapsed");
+  } catch (_) {}
+</script>
+</head>
+<body class="convoy-body">
+<div id="globalProgressBar" aria-hidden="true"></div>
+<div id="siteCustomBg" class="site-bg-container" aria-hidden="true">
+  <div id="siteBgMediaWrap" class="site-bg-media-wrap"></div>
+  <div id="siteBgOverlay" class="site-bg-overlay"></div>
+</div>

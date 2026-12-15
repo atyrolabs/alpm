@@ -1,0 +1,14 @@
+<%- include('../partials/head', { pageTitle: 'Admin Overview — ' + seoCtx.siteTitle }) %>
+<%- include('../partials/header', { portalMode: 'admin', activeTab: 'overview' }) %>
+<div class="convoy-page-head">
+  <div>
+    <h1>Overview</h1>
+    <p>Live panel health, cluster capacity, errors &amp; version diagnostics.</p>
+  </div>
+</div>
+<div class="convoy-kpi-grid">
+  <div class="convoy-kpi-card"><div class="convoy-kpi-label">SERVERS</div><div class="convoy-kpi-val"><%= typeof initialStats !== 'undefined' ? initialStats.servers : '—' %></div><div class="convoy-kpi-sub">Loading live state…</div></div>
+  <div class="convoy-kpi-card"><div class="convoy-kpi-label">NODES</div><div class="convoy-kpi-val"><%= typeof initialStats !== 'undefined' ? initialStats.nodes : '—' %></div><div class="convoy-kpi-sub">Enabled hypervisors</div></div>
+  <div class="convoy-kpi-card"><div class="convoy-kpi-label">PANEL VERSION</div><div class="convoy-kpi-val"><%= typeof initialStats !== 'undefined' && initialStats.panelVersion ? initialStats.panelVersion : 'v3.0' %></div><div class="convoy-kpi-sub">Checking GitHub for updates…</div></div>
+</div>
+<%- include('../partials/footer') %>

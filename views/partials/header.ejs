@@ -1,0 +1,205 @@
+<%
+  const isAdminMode = portalMode === "admin";
+  const isAdminUser = user && user.role === "admin";
+  const displayName = (user && user.username) ? user.username : "User";
+  const initials = displayName.trim().split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(p => p[0].toUpperCase()).join("") || "U";
+  const pageLabels = {
+    "overview": isAdminMode ? "Admin Overview" : "Dashboard",
+    "servers": isAdminMode ? "All Virtual Servers" : "My Servers",
+    "profile": "Account Settings",
+    "nodes": "Proxmox Nodes",
+    "templates": "VM Templates & IP Pools",
+    "create-vps": "Deploy VPS",
+    "assign": "Assign VPS",
+    "tasks": "Cluster Tasks",
+    "users": "User Management",
+    "api-keys": "API Keys",
+    "logs": "Audit Logs",
+    "settings": "Platform Settings"
+  };
+  const crumbTitle = pageLabels[activeTab] || "Dashboard";
+
+  const sections = [
+    {
+      title: "Overview",
+      items: [
+        {
+          label: "Dashboard",
+          href: "/",
+          active: !isAdminMode && activeTab === "overview",
+          svg: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/>'
+        },
+        ...(isAdminUser ? [{
+          label: "Admin Overview",
+          href: "/admin",
+          active: isAdminMode && activeTab === "overview",
+          svg: '<path d="M12 20v-6M6 20V10M18 20V4"/>'
+        }] : [])
+      ]
+    },
+    {
+      title: "Virtualization",
+      items: [
+        {
+          label: "My Servers",
+          href: "/servers",
+          active: !isAdminMode && activeTab === "servers",
+          svg: '<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="6" cy="6.5" r="0.8"/><circle cx="6" cy="17.5" r="0.8"/>'
+        },
+        ...(isAdminUser ? [
+          {
+            label: "All Servers",
+            href: "/admin/servers",
+            active: isAdminMode && activeTab === "servers",
+            svg: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>'
+          },
+          {
+            label: "Deploy VPS",
+            href: "/admin/create-vps",
+            active: isAdminMode && activeTab === "create-vps",
+            svg: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>'
+          },
+          {
+            label: "Assign VPS",
+            href: "/admin/assign",
+            active: isAdminMode && activeTab === "assign",
+            svg: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M16 11h6"/>'
+          },
+          {
+            label: "VM Templates",
+            href: "/admin/templates",
+            active: isAdminMode && activeTab === "templates",
+            svg: '<path d="m12 2 9 4.5-9 4.5-9-4.5L12 2Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 17.5 9 4.5 9-4.5"/>'
+          }
+        ] : [])
+      ]
+    },
+    ...(isAdminUser ? [{
+      title: "Infrastructure",
+      items: [
+        {
+          label: "Proxmox Nodes",
+          href: "/admin/nodes",
+          active: isAdminMode && activeTab === "nodes",
+          svg: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/>'
+        },
+        {
+          label: "Cluster Tasks",
+          href: "/admin/tasks",
+          active: isAdminMode && activeTab === "tasks",
+          svg: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
+        }
+      ]
+    }] : []),
+    {
+      title: isAdminUser ? "Access & System" : "System",
+      items: [
+        ...(isAdminUser ? [
+          {
+            label: "Users",
+            href: "/admin/users",
+            active: isAdminMode && activeTab === "users",
+            svg: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>'
+          },
+          {
+            label: "API Keys",
+            href: "/admin/api-keys",
+            active: isAdminMode && activeTab === "api-keys",
+            svg: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3"/>'
+          },
+          {
+            label: "Audit Logs",
+            href: "/admin/logs",
+            active: isAdminMode && activeTab === "logs",
+            svg: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>'
+          },
+          {
+            label: "Platform Settings",
+            href: "/admin/settings",
+            active: isAdminMode && activeTab === "settings",
+            svg: '<circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'
+          }
+        ] : []),
+        {
+          label: "Account Settings",
+          href: "/profile",
+          active: activeTab === "profile",
+          svg: '<circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/>'
+        }
+      ]
+    }
+  ];
+%>
+<div id="root">
+  <div class="app">
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+    <aside class="sidebar convoy-sidebar" id="sidebar">
+      <div class="convoy-sidebar-brand-row">
+        <a href="<%= isAdminMode ? '/admin' : '/' %>" class="convoy-brand" style="text-decoration:none">
+          <% if (settings && settings.site_icon) { %>
+            <img src="<%= settings.site_icon %>" alt="<%= seoCtx.siteName %>" class="convoy-brand-icon" id="headerBrandLogo" onerror="this.style.display='none'">
+          <% } else { %>
+            <span class="convoy-brand-dot" aria-hidden="true"></span>
+          <% } %>
+          <span class="convoy-brand-meta">
+            <span class="convoy-brand-title" id="headerBrandName"><%= seoCtx.siteName %></span>
+            <span class="convoy-brand-sub">VPS CONTROL PANEL</span>
+          </span>
+        </a>
+        <button type="button" class="btn ghost small sidebar-close-btn" id="sidebarCloseBtn" style="display:none;color:var(--muted);padding:4px 8px;font-size:20px;line-height:1" title="Close navigation menu">&times;</button>
+      </div>
+
+      <div class="convoy-side-scroll">
+        <% for (const sec of sections) { %>
+          <div class="nav-label"><%= sec.title %></div>
+          <nav class="nav" aria-label="<%= sec.title %> navigation">
+            <% for (const item of sec.items) { %>
+              <a href="<%= item.href %>" class="convoy-side-link <%= item.active ? 'active' : '' %>">
+                <svg class="convoy-side-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><%- item.svg %></svg>
+                <span class="convoy-nav-text"><%= item.label %></span>
+              </a>
+            <% } %>
+          </nav>
+        <% } %>
+      </div>
+
+      <div class="side-bottom">
+        <div class="convoy-user-card">
+          <a href="/profile" class="convoy-user-card-link" title="Account Settings">
+            <span class="convoy-avatar-circle" style="width:30px;height:30px;background:#1f2937">
+              <% if (user && user.avatar_url) { %>
+                <img src="<%= user.avatar_url %>" alt="<%= displayName %>" onerror="this.remove()">
+              <% } else { %>
+                <%= initials %>
+              <% } %>
+            </span>
+            <div class="convoy-user-meta">
+              <div class="convoy-user-title" id="sidebarUsername"><%= displayName %></div>
+              <div class="convoy-user-role"><%= (user && user.role === 'admin') ? 'ADMIN' : 'CLIENT' %></div>
+            </div>
+          </a>
+          <button type="button" class="convoy-logout-pill" id="logoutBtn" title="Sign out" aria-label="Sign out">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main convoy-main-shell">
+      <header class="topbar convoy-topbar-shell">
+        <button type="button" class="btn ghost mobile-menu" id="menuBtn" aria-label="Toggle navigation menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="crumb" id="crumb"><%= crumbTitle %></div>
+        <div class="top-right">
+          <div class="live-status-pill" id="livePill" title="Real-time WebSocket stream active">
+            <span class="live-dot"></span><span class="live-text">LIVE</span>
+          </div>
+          <span class="pill" id="infraPill">
+            <span style="color:var(--green);display:inline-flex">●</span>
+            <span class="pill-text">Proxmox VE</span>
+          </span>
+        </div>
+      </header>
+      <div id="nodeAlertContainer" class="node-alerts-wrapper" style="display:none;padding:0 28px;margin-top:12px"></div>
+      <div class="content convoy-content-shell" id="content">
