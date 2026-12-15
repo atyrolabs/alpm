@@ -1,16 +1,17 @@
-# ALPM — Proxmox VPS Management Panel
+# ALPM — Proxmox VPS Management Panel (v3.0)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/ALPM-v2.0.0-orange?style=for-the-badge" alt="ALPM Version">
+  <img src="https://img.shields.io/badge/ALPM-v3.0-orange?style=for-the-badge" alt="ALPM Version">
   <img src="https://img.shields.io/badge/Developer-Atyro%20Labs-white?style=for-the-badge" alt="Atyro Labs">
-  <img src="https://img.shields.io/badge/Platform-Proxmox%20VE%207%20%2F%208-orange?style=for-the-badge" alt="Proxmox VE">
+  <img src="https://img.shields.io/badge/Platform-Proxmox%20VE%207%20%2F%208%20%2F%209-orange?style=for-the-badge" alt="Proxmox VE">
   <img src="https://img.shields.io/badge/Node.js-20%2B-green?style=for-the-badge" alt="Node.js">
+  <img src="https://img.shields.io/badge/noVNC%20%2B%20xterm.js-Consoles-0ea5e9?style=for-the-badge" alt="noVNC and xterm.js">
   <img src="https://img.shields.io/badge/Discord%202FA-Enabled-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord 2FA">
-  <img src="https://img.shields.io/badge/REST%20API-v1-blue?style=for-the-badge" alt="REST API">
+  <img src="https://img.shields.io/badge/Encryption-HKDF--SHA256%20%2B%20AES--256--GCM-10b981?style=for-the-badge" alt="Encryption">
 </p>
 
 <p align="center">
-  <b>A powerful, modern, self-hosted Proxmox VE management platform designed to simplify VPS administration, virtualization management, automated provisioning, and cloud infrastructure operations.</b>
+  <b>A modern, high-performance, self-hosted Proxmox VE control panel built for VPS hosting providers, cloud operators, and infrastructure administrators.</b>
 </p>
 
 <p align="center">
@@ -24,102 +25,54 @@
 
 ## 🚀 Introduction
 
-**ALPM (Atyro Labs Proxmox Management)** is a next-generation Proxmox VPS management panel developed by **Atyro Labs**.
+**ALPM (Atyro Labs Proxmox Management) v3.0** is a full-featured Proxmox VE VPS management panel developed by **Atyro Labs**.
 
-Built on a unified **Node.js, Express.js, SQLite, and Socket.IO** architecture communicating directly with the official Proxmox VE REST API, ALPM delivers a high-performance, single-page control panel for provisioning, managing, and monitoring virtual machines (QEMU/KVM) and containers (LXC) across multiple Proxmox clusters.
+Built on **Node.js, Express.js, EJS, SQLite (`better-sqlite3`), and Socket.IO** communicating directly with the official Proxmox VE REST API, ALPM v3.0 provides a fast, responsive, multi-view control panel for provisioning, monitoring, and managing **QEMU/KVM Virtual Machines** and **LXC Containers** across multiple Proxmox nodes — including Cloudflare-proxied endpoints.
 
-ALPM is built for hosting providers, system administrators, and infrastructure operators who need an intuitive, fast, and secure alternative to the default Proxmox web interface.
+### ✨ What's New in v3.0
 
-### ✨ Highlights
-
-- **All-In-One Unified Architecture**: Consolidated backend with zero external script bloat; zero build step required.
-- **Multi-Node Cluster Management**: Connect multiple physical Proxmox VE nodes with encrypted credentials.
-- **Full QEMU & LXC Lifecycle**: Start, stop, graceful shutdown, reset, reinstall OS, clone, edit specs, resize disks, and assign users.
-- **Discord 2FA & Bot Integration**: Native Two-Factor Authentication via Discord Bot DM OTPs, OAuth2 account linking, and single-use backup recovery codes.
-- **Public REST API & API Keys**: Programmatic administration via Bearer token API keys with granular scopes and CIDR IP whitelisting.
-- **VPS Expiration & Auto-Lifecycle**: Customizable validity periods (7 days to Lifetime) with automated suspension upon expiration and renewal flows.
-- **Dedicated Template IP Pools**: Pre-configured static IPv4/IPv6 address pools assigned automatically during provisioning.
-- **Interactive Browser Terminal**: High-performance xterm.js Web-based console powered by Proxmox terminal proxy WebSockets with deduplicated clipboard paste.
-- **Real-Time Infrastructure Telemetry**: Live CPU, RAM, disk I/O, network traffic graphs, and dynamic Proxmox node health monitoring.
-- **Multi-Device Responsive Design**: Fully responsive interface tailored for smartphones, tablets, and wide desktop screens.
+- **Modular EJS Views & Dark/Light Matte UI**: Dedicated server-rendered views (`views/auth/`, `views/user/`, `views/admin/`) with a sleek dark/light theme, sidebar navigation, and mobile-optimized responsive layouts.
+- **Graphical noVNC + xterm.js Consoles**: Built-in **noVNC** graphical VNC console for KVM/LXC VMs, **xterm.js** serial/container terminal, and an admin-only **Proxmox Node Root Shell** (`xterm.js`) directly inside Node Details.
+- **Cloudflare Proxied Proxmox Node Support**: Connect Proxmox VE nodes behind Cloudflare Proxy (`https://<domain>:443`) or direct IP (`:8006`) with proper TLS SNI and timeout resilience.
+- **Full Proxmox VE Hardware Parity (Create & Edit)**:
+  - Custom **CPU Sockets** (`1–128`), vCPU cores, CPU models (`host`, `x86-64-v2-AES`, `x86-64-v3`, etc.), NUMA, CPU limits/units.
+  - All **14 Proxmox Display / VGA** adapters (`std`, `virtio`, `virtio-gl`, `qxl`–`qxl4`, `vmware`, `cirrus`, `serial0`–`serial3`, `none`), **Q35 / i440fx** machine types, **SeaBIOS / OVMF (UEFI)**, **SCSI controllers**, **Disk Cache** modes, and **NIC models** (`virtio`, `e1000`, `e1000e`, `vmxnet3`, `rtl8139`, etc.).
+- **Dynamic OS CDN Icons & Guest Agent Detection**: Automatic OS icon resolution (`thesvg.org`) and real OS/ISO/Cloud-Init image labels via Proxmox **QEMU Guest Agent** (`agent/get-osinfo`), Cloud-Init metadata, and mounted ISO detection.
+- **Node Locations, Country Flags & Alert Muting**: Assign ISO country flags (`flagcdn.com`) to Proxmox nodes, mute noisy node alerts per node, and keep node-down alerts strictly admin-only.
+- **Safe OS Reinstall**: Reinstalling a VPS preserves its original CPU, RAM, disk size, and IP/network configuration.
+- **Admin Overview & Upstream Version Check**: Live cluster capacity overview, recent audit events, and one-click upstream version check against `atyrolabs/alpm`.
+- **Hardened Security & Encryption**: **HKDF-SHA256 + AES-256-GCM** credential encryption at rest, `session_version` instant session invalidation, strict CSRF + Origin checks, WebSocket session-cookie binding, zero-trust file shield, and user-enumeration protection.
 
 ---
 
-## ⚡ Features
+## ⚡ Core Features
 
 ### 🖥️ Virtual Machine & Container Management
-Manage all your compute instances directly from the ALPM dashboard:
-- **QEMU/KVM & LXC Support**: Native provisioning and management for both full virtual machines and lightweight containers.
-- **Power Operations**: Instant start, graceful ACPI shutdown, forced stop, reboot, and hard reset.
-- **Real-time Live Specifications Editor**:
-  - CPU cores, sockets, CPU type (`host`, `kvm64`, `qemu64`), and vCPU hotplug limits.
-  - RAM allocation and dynamic memory ballooning minimums.
-  - Disk I/O throttling (read/write MB/s and IOPS limits) and online disk storage expansion.
-  - Network interface configuration: bridge selection (`vmbr0`), VLAN tags, MTU, rate limiting, and MAC address assignments.
-- **Proxmox Hardware Auto-Detection**: Real-time detection of physical Proxmox storage pools (`local-lvm`, `ceph`, `zfs`), available ISOs, container templates, and network bridges without hardcoded values.
-- **One-Click OS Reinstallation**: Reinstall QEMU and LXC instances from clean templates or cloud-init with custom root credentials.
-- **Cloning & Duplication**: Instant linked and full clones of existing virtual instances.
-- **Interactive Proxmox Raw Configuration**: Inspect the exact underlying Proxmox configuration file (`/etc/pve/qemu-server/<vmid>.conf` or `/etc/pve/lxc/<vmid>.conf`).
+- **QEMU/KVM & LXC Support**: Provision via Cloud-Init OS templates, bootable ISO installers, or LXC container templates.
+- **Power & Lifecycle Controls**: Start, graceful ACPI shutdown, stop, reboot, hard reset, clone, suspend/unsuspend, renew, assign/unassign, and destroy.
+- **Live Specifications Editor**: Edit cores, custom sockets (`1–128`), CPU model, RAM, ballooning/swap, disk resize & I/O/IOPS limits, network bridge, NIC model, VLAN, MAC, firewall, rate limits, IPv4/IPv6, Cloud-Init credentials, BIOS, VGA, and boot order.
+- **Proxmox Auto-Detection**: Live discovery of node storage pools, ISOs, templates, bridges, CPU models, and machine types.
+- **Admin Raw Config Viewer**: Inspect raw Proxmox configuration parameters (`admin` only).
 
-### 🔐 Discord Two-Factor Authentication (2FA) & Bot Integration
-Built-in Discord security engine for enterprise-grade account protection:
-- **Discord Bot DM OTPs**: Deliver single-use 6-digit numeric verification codes directly to the user's Discord Direct Messages on sign-in, password reset, or sensitive administrative actions.
-- **OAuth2 Account Linking**: Users connect their Discord account directly within **My Profile** using official Discord OAuth2 authorization.
-- **Hashed Backup Recovery Codes**: Generates 10 single-use, cryptographically hashed backup codes (`XXXX-XXXX-XXXX`) for emergency account access when Discord is unavailable.
-- **Password Reset via Discord**: Users can reset forgotten passwords by verifying an OTP sent to their linked Discord DM.
-- **Discord Bot Health Checker**: Live monitoring of Discord Bot status, bot ping, username tag, and API permissions directly inside the Admin Security panel (`/api/admin/security/discord-bot-status`).
+### 🔐 Security, Encryption & Discord 2FA
+- **End-to-End & At-Rest Protection**:
+  - Proxmox API tokens encrypted at rest using **HKDF-SHA256** key derivation and **AES-256-GCM** (`v2` authenticated ciphertexts, backwards-compatible with `v1`).
+  - **Session Versioning (`session_version`)**: Password changes, 2FA resets, role updates, or account deactivation immediately invalidate all old sessions and Socket.IO connections.
+  - **WebSocket Session Binding**: `/ws/vnc`, `/ws/console`, and `/ws/node-shell` verify both `Origin` and the authenticated HTTP session owner.
+  - **CSRF & Zero-Trust File Shield**: Timing-safe `x-csrf-token` + `Origin` verification, `no-store` API cache headers, Helmet CSP/HSTS, rate limiting, and strict blocking of `.env`, `.sqlite`, and source file access.
+- **Discord Bot DM 2FA & OAuth2**:
+  - 6-digit single-use OTPs delivered via Discord Bot DM (with Simulation Mode fallback when `DISCORD_BOT_TOKEN` is unset).
+  - OAuth2 Discord account linking, 10 hashed backup recovery codes (`XXXX-XXXX-XXXX`), and Discord-verified password reset.
 
-### 🔑 API Keys & Integrations (REST API)
-A full-featured developer API engine enabling automated provisioning and external billing system integration:
-- **Bearer Token Authentication**: Secure requests using standard `Authorization: Bearer atyro_live_...` headers.
-- **AES-256-GCM Token Encryption**: API tokens are encrypted in the database at rest and decrypted on-demand.
-- **Granular Permission Scopes**:
-  - `*` — Unrestricted full administrative access.
-  - `vps:*`, `vps:read`, `vps:write`, `vps:actions` — VPS controls.
-  - `templates:*`, `templates:read`, `templates:deploy` — Template provisioning.
-  - `nodes:*`, `nodes:read` — Proxmox node infrastructure.
-  - `users:*`, `users:read`, `users:manage` — User account administration.
-  - `monitoring:read`, `logs:read` — Metrics and audit log streams.
-- **IP & CIDR Whitelisting**: Restrict each API key to specific IPv4/IPv6 addresses or subnets (`0.0.0.0/0` for unrestricted).
-- **In-Panel cURL Documentation**: Interactive endpoint browser with one-click copyable cURL commands. See [ALPM-API_DOCS.md](ALPM-API_DOCS.md) for full documentation.
+### 💻 Consoles & Real-Time Telemetry
+- **noVNC Graphical Console**: Full interactive VNC display in the browser with no Proxmox login prompt required.
+- **xterm.js Terminal & Node Root Shell**: Responsive web terminal for LXC/serial consoles and Proxmox host root shell (`xterm.js` + `xterm-addon-fit`).
+- **Live Charts & RRD Graphs**: Real-time CPU, RAM, Disk I/O, and Network RX/TX telemetry via Socket.IO plus Hour/Day/Week/Month/Year RRD charts.
 
-### ⏳ VPS Expiration & Lifecycle Management
-- **Configurable Durations**: Assign lifespan periods (7 Days, 14 Days, 30 Days, 60 Days, 90 Days, 1 Year, or Lifetime).
-- **Automated Suspension**: Instances automatically enter a suspended state upon reaching their expiry timestamp, protecting compute and storage resources.
-- **Renewal & Extension Modals**: Extend or renew VPS duration at any time with custom date selection.
-- **Visual Status Badges**: Real-time remaining validity tags (`6d left`, `Expired`, `Lifetime`) displayed on dashboard cards and management pages.
-
-### 🌐 Dedicated IP Pool System
-- **Template IP Pools**: Attach static IPv4 and IPv6 IP pools to specific VM templates.
-- **Automatic IP Provisioning**: Automatically leases and configures static IP addresses, gateways, netmasks, and DNS servers during instance creation.
-- **IP Release on Deletion**: Safely recycles and reclaims IP addresses when instances are terminated or reassigned.
-
-### 💻 Web-Based VPS Terminal Console
-- **Interactive xterm.js Terminal**: Full-featured web console directly in the browser.
-- **Proxmox VNC/Terminal Proxy**: Direct WebSocket communication with Proxmox VE terminal endpoints (xterm.js / noVNC / serial terminal).
-- **Clipboard Paste Deduplication**: 300ms deduplication buffer preventing duplicate text paste on modern browsers and mobile keyboards.
-- **Dynamic Fit & Resize**: Automatically syncs terminal dimensions (`cols`/`rows`) with the browser window on resize.
-
-### 📈 Infrastructure Monitoring & Health Alerts
-- **Live WebSocket Telemetry**: Stream physical CPU load, memory utilization, disk usage, and network traffic without continuous HTTP polling.
-- **Historical Performance Graphs**: Visual RRD charts spanning Hour, Day, Week, Month, and Year periods.
-- **Dynamic Node Health Monitoring**:
-  - Real-time detection of Proxmox node timeouts (15s threshold) and connection dropouts.
-  - Immediate alert banner with interactive **Retry Node** and **✕ Dismiss & Mute** actions.
-  - 1500ms universal toast deduplication guard preventing spam notifications.
-  - Auto-recovery detection when physical nodes restore connectivity.
-
-### 📱 Multi-Device & Mobile Responsiveness
-- **Universal Device Optimization**: Tested and optimized for smartphones, tablets, laptops, and ultra-wide desktop monitors.
-- **Adaptive Drawer Navigation**: Sliding navigation drawer on mobile with swipe containment and auto-closing on route navigation.
-- **Horizontal Scroll Protection**: Responsive data tables with `overscroll-behavior-x: contain` and zero layout breaking.
-- **iOS Viewport Optimization**: Input font sizing configured to prevent unwanted zoom on Apple Safari.
-
-### 🎨 Custom Branding & Customization
-- **Dynamic Logo & Favicon**: Upload custom PNG/SVG logos or configure remote image URLs with instant live preview.
-- **Clean Aesthetic**: Seamless sidebar logo integration with borderless brand presentation.
-- **Custom Site Metadata**: Configure site title, meta description, Open Graph preview image, and SEO tags.
-- **Background Media**: Custom login and dashboard background wallpapers or video loops with adjustable opacity and blur.
+### 🔑 REST API, IP Pools & Expiration
+- **Bearer API Keys**: `Authorization: Bearer atyro_live_...` with SHA-256 hashed storage, granular scopes, per-key rate limits, and CIDR IP whitelisting. See [ALPM-API_DOCS.md](ALPM-API_DOCS.md).
+- **Dedicated IP Pools**: Attach static IPv4/IPv6 pools to VM templates with automatic lease on deploy and release on delete.
+- **Plan Expiration & Auto-Suspend**: Configurable durations (`7d` to `Lifetime`) with automatic suspension and one-click renewal.
 
 ---
 
@@ -128,15 +81,15 @@ A full-featured developer API engine enabling automated provisioning and externa
 | Component | Technology | Purpose |
 |---|---|---|
 | **Runtime** | Node.js (v20+) | High-performance asynchronous JavaScript engine |
-| **Backend Framework** | Express.js 4 | REST API routing and middleware pipeline |
-| **Database** | SQLite 3 via `better-sqlite3` | Fast, file-based embedded SQL engine in WAL mode |
-| **Session Store** | `connect-sqlite3` | Persistent SQLite session management with `SameSite=Lax` |
-| **Virtualization API** | Proxmox VE REST API v2 | Direct HTTPS management of QEMU VMs and LXC containers |
-| **Real-Time Stream** | Socket.IO & `ws` | Real-time telemetry, node alerts, and terminal proxying |
-| **Terminal Emulator** | `xterm.js` & `xterm-addon-fit` | Browser-based terminal with resizing and clipboard deduplication |
-| **Security & Crypto** | Node.js `crypto` & `bcryptjs` | AES-256-GCM encryption, HMAC-SHA256 signatures, bcrypt hashing |
-| **HTTP Security** | `helmet` & `express-rate-limit` | Content Security Policy, XSS protection, and brute-force mitigation |
-| **Frontend** | Vanilla JavaScript, HTML5, CSS3 | Single-page application with zero compilation or build step |
+| **Backend Framework** | Express.js 4 | REST API routing, EJS rendering, and security middleware |
+| **Views & Frontend** | EJS + Vanilla JS + CSS3 | Dedicated auth/user/admin views with Dark & Light themes |
+| **Database** | SQLite 3 via `better-sqlite3` | Fast embedded SQL engine in WAL mode |
+| **Session Store** | `connect-sqlite3` | Persistent SQLite sessions (`SameSite=Lax`, `session_version`) |
+| **Virtualization API** | Proxmox VE REST API v2 | Direct HTTPS / Cloudflare Proxy management of QEMU & LXC |
+| **Real-Time Stream** | Socket.IO & `ws` | Scoped live telemetry, node alerts, VNC, and terminal proxying |
+| **Consoles** | `noVNC`, `xterm.js`, `xterm-addon-fit` | Graphical VNC display, serial terminal, and node root shell |
+| **Security & Crypto** | Node.js `crypto` & `bcryptjs` | HKDF-SHA256 + AES-256-GCM encryption, HMAC-SHA256, bcrypt |
+| **HTTP Security** | `helmet` & `express-rate-limit` | CSP, HSTS, CSRF/Origin checks, and brute-force mitigation |
 
 ---
 
@@ -148,7 +101,7 @@ A full-featured developer API engine enabling automated provisioning and externa
 | **Node.js** | Node.js 20.x LTS | Node.js 22.x LTS |
 | **Memory (RAM)** | 512 MB | 1 GB or more |
 | **Disk Space** | 1 GB free | 5 GB free (for logs and backups) |
-| **Proxmox VE** | Proxmox VE 7.4+ | Proxmox VE 8.1+ |
+| **Proxmox VE** | Proxmox VE 7.4+ | Proxmox VE 8.x / 9.x |
 | **Network** | Network route to Proxmox port `8006` | Low-latency private network / VPN |
 
 ---
@@ -330,13 +283,14 @@ For the complete API documentation with all request/response schemas, scopes, an
 ```text
 alpm/
 ├── app.js                    # Core backend server (Express, Proxmox client, Discord 2FA/OAuth2, WebSockets)
-├── index.html                # Modern single-page frontend (HTML5, responsive CSS, client controllers)
+├── views/                    # Dedicated EJS templates (auth/, user/, admin/, partials/)
+├── public/assets/            # Frontend controller (panel-core.js) & Dark/Light theme styles (theme.css)
 ├── package.json              # Project dependencies and npm scripts
 ├── package-lock.json         # Dependency lockfile
 ├── .env                      # Active server configuration (ignored in git)
 ├── .env.example              # Template environment configuration
 ├── ALPM-API_DOCS.md          # Comprehensive REST API reference guide
-├── README.md                 # Project documentation
+├── README.md                 # Project documentation (v3.0)
 │
 └── data/                     # Automatic persistent application storage
     ├── atyro.sqlite          # Primary SQLite database (users, nodes, servers, api_keys, identities, etc.)
