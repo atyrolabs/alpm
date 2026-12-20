@@ -845,6 +845,66 @@ function renderBrandLogo(customClass = "") {
   return `<div class="brand ${customClass}">${iconHtml}<span>${esc(siteName)}</span></div>`;
 }
 
+function paginateList(items = [], page = 1, pageSize = 20) {
+  const total = Array.isArray(items) ? items.length : 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+  const start = (safePage - 1) * pageSize;
+  const slice = total > 0 ? items.slice(start, start + pageSize) : [];
+  return { items: slice, total, page: safePage, pageSize, totalPages, start, end: start + slice.length };
+}
+
+function renderPaginationBar(meta, attrName) {
+  if (!meta || meta.total <= meta.pageSize) return "";
+  const { page, totalPages, start, end, total } = meta;
+  const pages = [];
+  const winStart = Math.max(1, page - 1);
+  const winEnd = Math.min(totalPages, page + 1);
+  if (winStart > 1) pages.push(1);
+  if (winStart > 2) pages.push("...");
+  for (let i = winStart; i <= winEnd; i++) pages.push(i);
+  if (winEnd < totalPages - 1) pages.push("...");
+  if (winEnd < totalPages) pages.push(totalPages);
+  return `<div class="pagination-bar">
+    <div class="pagination-info">Showing <b>${start + 1}–${end}</b> of <b>${total}</b></div>
+    <div class="pagination-controls">
+      <button type="button" class="pg-btn" ${attrName}="${page - 1}" ${page <= 1 ? "disabled" : ""}>‹ Prev</button>
+      ${pages.map(p => p === "..." ? `<span class="small muted" style="padding:0 4px">…</span>` : `<button type="button" class="pg-btn ${p === page ? "active" : ""}" ${attrName}="${p}">${p}</button>`).join("")}
+      <button type="button" class="pg-btn" ${attrName}="${page + 1}" ${page >= totalPages ? "disabled" : ""}>Next ›</button>
+    </div>
+  </div>`;
+}
+
+function blurSensitive(val, label = "Click to reveal / hide") {
+  if (val === undefined || val === null || val === "" || val === "—") return val === "—" ? "—" : "";
+  return `<span class="sensitive-blur" role="button" tabindex="0" title="${esc(label)}" aria-label="Sensitive value — click to reveal">${esc(String(val))}</span>`;
+}
+if (!window.__sensitiveBlurBound) {
+  window.__sensitiveBlurBound = true;
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest && e.target.closest(".sensitive-blur");
+    if (!el) return;
+    if (!el.classList.contains("revealed")) {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.add("revealed");
+      el.setAttribute("title", "Click to hide");
+    } else if (!window.getSelection || !window.getSelection().toString()) {
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.remove("revealed");
+      el.setAttribute("title", "Click to reveal / hide");
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const el = e.target.closest && e.target.closest(".sensitive-blur");
+    if (!el) return;
+    e.preventDefault();
+    el.classList.toggle("revealed");
+  });
+}
+
 function renderUserAvatar(user, customClass = "avatar", style = "") {
   const u = user || state.user || {};
   const initial = (u.username?.[0] || "U").toUpperCase();
@@ -2299,7 +2359,9 @@ function formatExpiryBadge(s) {
 
 function serverCards(rows) {
   if (!rows.length) return `<div class="empty" style="background:var(--panel2);border:1px dashed var(--line);border-radius:var(--radius);padding:40px"><div style="margin-bottom:10px;color:var(--muted)">${ico("box", "xl")}</div><div style="font-weight:600;font-size:16px;color:var(--text)">No Virtual Servers Found</div><p class="muted small" style="margin:6px 0 18px">No virtual servers matching your filter or assigned to this account.</p>${state.user.role === "admin" ? `<button class="btn primary" data-page="create-vps">${ico("zap")} Deploy First VPS</button>` : ''}</div>`;
-  return `<div class="grid server-grid">${rows.map(s => {
+  const pg = paginateList(rows, state.vpsPageNum || 1, 12);
+  state.vpsPageNum = pg.page;
+  return `<div class="grid server-grid">${pg.items.map(s => {
     const isSuspended = !!s.is_suspended;
     const isRunning = !isSuspended && s.status === "running";
     const isStopped = isSuspended || s.status === "stopped";
@@ -2349,7 +2411,7 @@ function serverCards(rows) {
         </div>
       ` : (isSuspended ? `<div class="vps-admin-row"><span class="badge" style="background:rgba(245,158,11,0.1);color:var(--amber);border-color:rgba(245,158,11,0.28);font-size:11px;padding:3px 8px">${ico("lock", "sm")} Locked</span></div>` : '')}
     </div>`;
-  }).join("")}</div>`;
+  }).join("")}</div>${renderPaginationBar(pg, "data-vps-pg")}`;
 }
 
 async function updateServerStatuses(rows) {
@@ -2406,15 +2468,38 @@ function setupVpsFilterEvents(allServers) {
   const searchInput = $("#vpsSearchInput");
   const chips = $("#vpsFilterChips");
   const container = $("#serverCardsContainer");
-  const apply = () => {
+  const apply = (resetPage = false) => {
+    if (resetPage) state.vpsPageNum = 1;
     const filtered = filterServers(allServers);
-    if (container) container.innerHTML = serverCards(filtered);
-    updateServerStatuses(filtered);
+    if (container) {
+      container.innerHTML = serverCards(filtered);
+      container.querySelectorAll("[data-vps-pg]").forEach(btn => {
+        btn.onclick = () => {
+          const p = Number(btn.dataset.vpsPg);
+          if (!p || btn.disabled) return;
+          state.vpsPageNum = p;
+          apply(false);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        };
+      });
+    }
+    updateServerStatuses(filtered.slice(((state.vpsPageNum || 1) - 1) * 12, (state.vpsPageNum || 1) * 12));
   };
+  if (container) {
+    container.querySelectorAll("[data-vps-pg]").forEach(btn => {
+      btn.onclick = () => {
+        const p = Number(btn.dataset.vpsPg);
+        if (!p || btn.disabled) return;
+        state.vpsPageNum = p;
+        apply(false);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+    });
+  }
   if (searchInput) {
     searchInput.oninput = () => {
       state.vpsSearchQuery = searchInput.value.trim();
-      apply();
+      apply(true);
     };
   }
   if (chips) {
@@ -2423,7 +2508,7 @@ function setupVpsFilterEvents(allServers) {
         state.vpsFilterType = btn.dataset.vpsFilter;
         chips.querySelectorAll("[data-vps-filter]").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
-        apply();
+        apply(true);
       };
     });
   }
@@ -2610,7 +2695,7 @@ function renderVpsTabContent(s, status, cData, rrd) {
   const primaryDiskKey = s.type === "lxc" ? "rootfs" : "scsi0";
   const blockscsi = status.blockstat?.[primaryDiskKey] || status.blockstat?.scsi0 || status.blockstat?.sata0 || status.blockstat?.virtio0 || {};
   let primaryDiskVal = s.type === "lxc" ? (cData.rootfs || "") : (cData.scsi0 || "");
-  return `<div class="spec-cards"><div class="spec-box"><h4>${ico("cpu")} Compute & Architecture</h4><div class="spec-row"><span class="k">CPU Cores</span><span class="v">${status.cpus || cData.cores || 1} vCPU Cores</span></div><div class="spec-row"><span class="k">CPU Sockets</span><span class="v">${cData.sockets || 1} Socket</span></div><div class="spec-row"><span class="k">CPU Type / Flags</span><span class="v">${esc(cData.cpu || "host / default")}</span></div><div class="spec-row"><span class="k">Machine Architecture</span><span class="v">${esc(cData.machine || status["running-machine"] || "pc-q35")}</span></div><div class="spec-row"><span class="k">QEMU Engine Version</span><span class="v">${esc(status["running-qemu"] || "11.0.0")}</span></div><div class="spec-row"><span class="k">NUMA Nodes</span><span class="v">${cData.numa ? "Enabled" : "Disabled"}</span></div><div class="spec-row"><span class="k">Process PID</span><span class="v">${status.pid || "—"}</span></div></div><div class="spec-box"><h4>${ico("ram")} Memory (RAM) Details</h4><div class="spec-row"><span class="k">Total Allocated RAM</span><span class="v">${formatBytes(status.maxmem || (cData.memory * 1024 * 1024))}</span></div><div class="spec-row"><span class="k">Currently Used RAM</span><span class="v">${formatBytes(status.mem)}</span></div><div class="spec-row"><span class="k">Free / Available RAM</span><span class="v">${formatBytes(status.freemem || Math.max(0, (status.maxmem || 0) - (status.mem || 0)))}</span></div><div class="spec-row"><span class="k">Memory Balloon</span><span class="v">${status.balloon ? formatBytes(status.balloon) : (cData.balloon ? formatBytes(cData.balloon * 1024 * 1024) : "Static")}</span></div><div class="spec-row"><span class="k">Host Footprint</span><span class="v">${formatBytes(status.memhost)}</span></div><div class="spec-row"><span class="k">Swap Out</span><span class="v">${status.ballooninfo?.mem_swapped_out ? formatBytes(status.ballooninfo.mem_swapped_out) : "0 B"}</span></div></div><div class="spec-box"><h4>${ico("backup")} Storage & Disks</h4><div class="spec-row"><span class="k">Boot Drive (${esc(primaryDiskKey)})</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:12px">${esc(primaryDiskVal || "—")}</span></div><div class="spec-row"><span class="k">Disk Controller</span><span class="v">${esc(cData.scsihw || "virtio-scsi-single")}</span></div><div class="spec-row"><span class="k">Boot Sequence</span><span class="v">${esc(cData.boot || "scsi0; net0")}</span></div><div class="spec-row"><span class="k">Total Provisioned Disk</span><span class="v">${status.maxdisk ? formatBytes(status.maxdisk) : "—"}</span></div><div class="spec-row"><span class="k">Total Disk Read</span><span class="v">${formatBytes(status.diskread)}</span></div><div class="spec-row"><span class="k">Total Disk Written</span><span class="v">${formatBytes(status.diskwrite)}</span></div><div class="spec-row"><span class="k">Read Operations (IOPS)</span><span class="v">${blockscsi.rd_operations ? blockscsi.rd_operations.toLocaleString() : "—"}</span></div><div class="spec-row"><span class="k">Write Operations (IOPS)</span><span class="v">${blockscsi.wr_operations ? blockscsi.wr_operations.toLocaleString() : "—"}</span></div></div><div class="spec-box"><h4>${ico("network")} Network & Identity</h4><div class="spec-row"><span class="k">Network Adapter (net0)</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:12px">${esc(cData.net0 || "—")}</span></div><div class="spec-row"><span class="k">Hardware MAC Address</span><span class="v" style="font-family:'Space Grotesk',monospace">${cData.net0 ? (cData.net0.match(/(?:virtio|hwaddr|macaddr)=([A-Fa-f0-9:]+)/)?.[1] || "—") : "—"}</span></div><div class="spec-row"><span class="k">Virtual Bridge</span><span class="v">${cData.net0 ? (cData.net0.match(/bridge=([^,]+)/)?.[1] || "—") : "—"}</span></div><div class="spec-row"><span class="k">Host Interface</span><span class="v">${Object.keys(status.nics || {}).join(", ") || `tap${s.vmid}i0`}</span></div><div class="spec-row"><span class="k">Total Received (RX)</span><span class="v" style="color:var(--blue)">${formatBytes(status.netin)}</span></div><div class="spec-row"><span class="k">Total Transmitted (TX)</span><span class="v" style="color:var(--text)">${formatBytes(status.netout)}</span></div><div class="spec-row"><span class="k">Proxmox PVE Node</span><span class="v">${esc(s.pve_node || s.node_name)}</span></div><div class="spec-row"><span class="k">SMBIOS UUID</span><span class="v" style="font-size:11px;font-family:'Space Grotesk',monospace">${esc(cData.smbios1 ? cData.smbios1.replace("uuid=", "") : "—")}</span></div></div></div>`;
+  return `<div class="spec-cards"><div class="spec-box"><h4>${ico("cpu")} Compute & Architecture</h4><div class="spec-row"><span class="k">CPU Cores</span><span class="v">${status.cpus || cData.cores || 1} vCPU Cores</span></div><div class="spec-row"><span class="k">CPU Sockets</span><span class="v">${cData.sockets || 1} Socket</span></div><div class="spec-row"><span class="k">CPU Type / Flags</span><span class="v">${esc(cData.cpu || "host / default")}</span></div><div class="spec-row"><span class="k">Machine Architecture</span><span class="v">${esc(cData.machine || status["running-machine"] || "pc-q35")}</span></div><div class="spec-row"><span class="k">QEMU Engine Version</span><span class="v">${esc(status["running-qemu"] || "11.0.0")}</span></div><div class="spec-row"><span class="k">NUMA Nodes</span><span class="v">${cData.numa ? "Enabled" : "Disabled"}</span></div><div class="spec-row"><span class="k">Process PID</span><span class="v">${status.pid || "—"}</span></div></div><div class="spec-box"><h4>${ico("ram")} Memory (RAM) Details</h4><div class="spec-row"><span class="k">Total Allocated RAM</span><span class="v">${formatBytes(status.maxmem || (cData.memory * 1024 * 1024))}</span></div><div class="spec-row"><span class="k">Currently Used RAM</span><span class="v">${formatBytes(status.mem)}</span></div><div class="spec-row"><span class="k">Free / Available RAM</span><span class="v">${formatBytes(status.freemem || Math.max(0, (status.maxmem || 0) - (status.mem || 0)))}</span></div><div class="spec-row"><span class="k">Memory Balloon</span><span class="v">${status.balloon ? formatBytes(status.balloon) : (cData.balloon ? formatBytes(cData.balloon * 1024 * 1024) : "Static")}</span></div><div class="spec-row"><span class="k">Host Footprint</span><span class="v">${formatBytes(status.memhost)}</span></div><div class="spec-row"><span class="k">Swap Out</span><span class="v">${status.ballooninfo?.mem_swapped_out ? formatBytes(status.ballooninfo.mem_swapped_out) : "0 B"}</span></div></div><div class="spec-box"><h4>${ico("backup")} Storage & Disks</h4><div class="spec-row"><span class="k">Boot Drive (${esc(primaryDiskKey)})</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:12px">${esc(primaryDiskVal || "—")}</span></div><div class="spec-row"><span class="k">Disk Controller</span><span class="v">${esc(cData.scsihw || "virtio-scsi-single")}</span></div><div class="spec-row"><span class="k">Boot Sequence</span><span class="v">${esc(cData.boot || "scsi0; net0")}</span></div><div class="spec-row"><span class="k">Total Provisioned Disk</span><span class="v">${status.maxdisk ? formatBytes(status.maxdisk) : "—"}</span></div><div class="spec-row"><span class="k">Total Disk Read</span><span class="v">${formatBytes(status.diskread)}</span></div><div class="spec-row"><span class="k">Total Disk Written</span><span class="v">${formatBytes(status.diskwrite)}</span></div><div class="spec-row"><span class="k">Read Operations (IOPS)</span><span class="v">${blockscsi.rd_operations ? blockscsi.rd_operations.toLocaleString() : "—"}</span></div><div class="spec-row"><span class="k">Write Operations (IOPS)</span><span class="v">${blockscsi.wr_operations ? blockscsi.wr_operations.toLocaleString() : "—"}</span></div></div><div class="spec-box"><h4>${ico("network")} Network & Identity</h4><div class="spec-row"><span class="k">Network Adapter (net0)</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:12px">${esc(cData.net0 || "—")}</span></div><div class="spec-row"><span class="k">Hardware MAC Address</span><span class="v" style="font-family:'Space Grotesk',monospace">${cData.net0 ? (cData.net0.match(/(?:virtio|hwaddr|macaddr)=([A-Fa-f0-9:]+)/)?.[1] ? blurSensitive(cData.net0.match(/(?:virtio|hwaddr|macaddr)=([A-Fa-f0-9:]+)/)[1], "Click to reveal MAC address") : "—") : "—"}</span></div><div class="spec-row"><span class="k">Virtual Bridge</span><span class="v">${cData.net0 ? (cData.net0.match(/bridge=([^,]+)/)?.[1] || "—") : "—"}</span></div><div class="spec-row"><span class="k">Host Interface</span><span class="v">${Object.keys(status.nics || {}).join(", ") || `tap${s.vmid}i0`}</span></div><div class="spec-row"><span class="k">Total Received (RX)</span><span class="v" style="color:var(--blue)">${formatBytes(status.netin)}</span></div><div class="spec-row"><span class="k">Total Transmitted (TX)</span><span class="v" style="color:var(--text)">${formatBytes(status.netout)}</span></div><div class="spec-row"><span class="k">Proxmox PVE Node</span><span class="v">${esc(s.pve_node || s.node_name)}</span></div><div class="spec-row"><span class="k">SMBIOS UUID</span><span class="v" style="font-size:11px;font-family:'Space Grotesk',monospace">${cData.smbios1 ? blurSensitive(cData.smbios1.replace("uuid=", ""), "Click to reveal SMBIOS UUID") : "—"}</span></div></div></div>`;
 }
 
 async function serverAction(id, action) {
@@ -4759,7 +4844,9 @@ function filterTasks(tasks) {
 
 function renderTasksTable(tasks) {
   if (!tasks.length) return '<div class="empty">No Proxmox cluster tasks matching filter.</div>';
-  return `<table><thead><tr><th>ACTION / OPERATION</th><th>TARGET (VMID)</th><th>NODE</th><th>STATUS</th><th>INITIATED BY</th><th>START TIME</th><th>DURATION</th><th>UPID</th></tr></thead><tbody>${tasks.map(t => {
+  const pg = paginateList(tasks, state.tasksPageNum || 1, 20);
+  state.tasksPageNum = pg.page;
+  return `<div class="table-wrap"><table class="mobile-cards"><thead><tr><th>ACTION / OPERATION</th><th>TARGET (VMID)</th><th>NODE</th><th>STATUS</th><th>INITIATED BY</th><th>START TIME</th><th>DURATION</th><th>UPID</th></tr></thead><tbody>${pg.items.map(t => {
     const isRunning = !t.endtime || t.status === "RUNNING";
     const isOk = t.status === "OK";
     const durationSec = t.endtime && t.starttime ? Math.max(0, t.endtime - t.starttime) : null;
@@ -4777,22 +4864,47 @@ function renderTasksTable(tasks) {
     else if (t.type === "qmrollback" || t.type === "vzrollback") typeBadge = `${ico("restore", "sm")} Rollback`;
     else if (t.type === "aptupdate") typeBadge = `${ico("refresh", "sm")} APT Update`;
 
-    return `<tr><td><b>${typeBadge}</b><div class="small muted" style="font-family:'Space Grotesk',monospace">${esc(t.type)}</div></td><td>${t.id ? `<span class="tag">VMID <b>${esc(t.id)}</b></span>` : '<span class="muted">—</span>'}</td><td><b>${esc(t.node || t.node_name || "—")}</b></td><td>${isRunning ? `<span class="badge" style="background:rgba(56,189,248,0.1);color:var(--blue);border-color:rgba(56,189,248,0.3)">${ico("statusDot", "sm")} RUNNING</span>` : (isOk ? `<span class="badge running">${ico("check", "sm")} OK</span>` : `<span class="badge stopped">${ico("alert", "sm")} ${esc(t.status || 'Error')}</span>`)}</td><td><span class="small" style="font-family:'Space Grotesk',monospace;color:var(--text)">${esc(t.user || "root@pam")}</span></td><td style="font-size:12px;color:var(--text)">${t.starttime ? new Date(t.starttime * 1000).toLocaleString() : '—'}</td><td style="font-family:'Space Grotesk',monospace;font-size:12px">${durationStr}</td><td><button class="btn small ghost" style="font-family:'Space Grotesk',monospace;font-size:10px;padding:3px 7px" title="${esc(t.upid)}" onclick="navigator.clipboard.writeText('${esc(t.upid)}');toast('UPID copied to clipboard!')">${ico("clipboard", "sm")} Copy UPID</button></td></tr>`;
-  }).join("")}</tbody></table>`;
+    const rawErr = String(t.status || "Error").trim();
+    const shortErr = rawErr.length > 72 ? `${rawErr.slice(0, 69)}…` : rawErr;
+    const statusHtml = isRunning
+      ? `<span class="badge" style="background:rgba(56,189,248,0.1);color:var(--blue);border-color:rgba(56,189,248,0.3)">${ico("statusDot", "sm")} RUNNING</span>`
+      : (isOk
+        ? `<span class="badge running">${ico("check", "sm")} OK</span>`
+        : `<div style="display:flex;flex-direction:column;gap:4px;max-width:280px"><span class="badge stopped" style="width:fit-content">${ico("alert", "sm")} Failed</span><span class="small" style="color:var(--red);white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35;font-size:11px;cursor:pointer" title="${esc(rawErr)}" onclick="this.textContent=this.dataset.exp==='1'?this.dataset.short:this.dataset.full;this.dataset.exp=this.dataset.exp==='1'?'0':'1';" data-short="${esc(shortErr)}" data-full="${esc(rawErr)}" data-exp="0">${esc(shortErr)}</span></div>`);
+
+    return `<tr><td data-label="ACTION"><b>${typeBadge}</b><div class="small muted" style="font-family:'Space Grotesk',monospace">${esc(t.type)}</div></td><td data-label="TARGET">${t.id ? `<span class="tag">VMID <b>${esc(t.id)}</b></span>` : '<span class="muted">—</span>'}</td><td data-label="NODE"><b>${esc(t.node || t.node_name || "—")}</b></td><td data-label="STATUS" style="max-width:300px;white-space:normal">${statusHtml}</td><td data-label="USER"><span class="small" style="font-family:'Space Grotesk',monospace;color:var(--text)">${blurSensitive(t.user || "root@pam", "Click to reveal user/token")}</span></td><td data-label="START" style="font-size:12px;color:var(--text)">${t.starttime ? new Date(t.starttime * 1000).toLocaleString() : '—'}</td><td data-label="DURATION" style="font-family:'Space Grotesk',monospace;font-size:12px">${durationStr}</td><td data-label="UPID"><button class="btn small ghost" style="font-family:'Space Grotesk',monospace;font-size:10px;padding:3px 7px" title="${esc(t.upid)}" data-copy="${esc(t.upid)}" data-copy-msg="UPID copied to clipboard!">${ico("clipboard", "sm")} Copy UPID</button></td></tr>`;
+  }).join("")}</tbody></table></div>${renderPaginationBar(pg, "data-tasks-pg")}`;
 }
 
 function setupTaskFilterEvents(allTasks) {
   const searchInput = $("#taskSearchInput");
   const chips = $("#taskFilterChips");
   const container = $("#tasksTableContainer");
-  const apply = () => {
-    const filtered = filterTasks(allTasks);
-    if (container) container.innerHTML = renderTasksTable(filtered);
+  const bindTaskPg = () => {
+    if (!container) return;
+    container.querySelectorAll("[data-tasks-pg]").forEach(btn => {
+      btn.onclick = () => {
+        const p = Number(btn.dataset.tasksPg);
+        if (!p || btn.disabled) return;
+        state.tasksPageNum = p;
+        apply(false);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      };
+    });
   };
+  const apply = (resetPage = false) => {
+    if (resetPage) state.tasksPageNum = 1;
+    const filtered = filterTasks(allTasks);
+    if (container) {
+      container.innerHTML = renderTasksTable(filtered);
+      bindTaskPg();
+    }
+  };
+  bindTaskPg();
   if (searchInput) {
     searchInput.oninput = () => {
       state.taskSearchQuery = searchInput.value.trim();
-      apply();
+      apply(true);
     };
   }
   if (chips) {
@@ -4801,7 +4913,7 @@ function setupTaskFilterEvents(allTasks) {
         state.taskFilterType = btn.dataset.taskFilter;
         chips.querySelectorAll("[data-task-filter]").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
-        apply();
+        apply(true);
       };
     });
   }
@@ -5200,12 +5312,22 @@ async function nodesPage(c) {
     </div>
 
     ${nodes.length ? `
-      <div class="nodes-grid">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px">
+        <input type="text" id="nodesSearchInput" placeholder="Search node name, host, location, country…" style="background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);padding:9px 14px;color:var(--text);font-size:13px;flex:1;min-width:200px">
+        <div id="nodesFilterChips" style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="preset-chip active" data-node-filter="all">All (${nodes.length})</button>
+          <button type="button" class="preset-chip" data-node-filter="enabled">Enabled (${enabledCnt})</button>
+          <button type="button" class="preset-chip" data-node-filter="disabled">Disabled (${nodes.length - enabledCnt})</button>
+          <button type="button" class="preset-chip" data-node-filter="muted">Muted (${mutedCnt})</button>
+        </div>
+      </div>
+      <div class="nodes-grid" id="nodesGrid">
         ${nodes.map(n => {
           const flagHtml = renderCountryFlag(n.country_code, n.location, true);
           const locLabel = n.location ? esc(n.location) : (n.country_code ? n.country_code.toUpperCase() : "Location not set");
+          const searchStr = `${n.name || ""} ${n.id || ""} ${n.host || ""} ${n.location || ""} ${n.country_code || ""} ${n.token_id || ""}`.toLowerCase();
           return `
-            <div class="node-card">
+            <div class="node-card" data-search="${esc(searchStr)}" data-enabled="${n.enabled ? 1 : 0}" data-muted="${n.muted ? 1 : 0}">
               <div class="node-card-head">
                 <div style="display:flex;align-items:center;gap:12px;min-width:0">
                   <div class="vps-card-ico os-box">${flagHtml || ico("nodes", "sm")}</div>
@@ -5229,11 +5351,11 @@ async function nodesPage(c) {
               <div class="node-meta-grid">
                 <div class="node-meta-cell">
                   <span>API Host</span>
-                  <strong title="${esc(n.host)}:${n.port}">${esc(n.host)}:${n.port}</strong>
+                  <strong>${blurSensitive(`${n.host}:${n.port}`, "Click to reveal API Host")}</strong>
                 </div>
                 <div class="node-meta-cell">
                   <span>Token ID</span>
-                  <strong title="${esc(n.token_id)}">${esc(n.token_id)}</strong>
+                  <strong>${blurSensitive(n.token_id, "Click to reveal Token ID")}</strong>
                 </div>
               </div>
 
@@ -5249,6 +5371,10 @@ async function nodesPage(c) {
           `;
         }).join("")}
       </div>
+      <div id="nodesEmptySearch" class="panel hidden" style="text-align:center;padding:36px 20px;margin-top:12px">
+        <div style="font-weight:600;color:var(--text)">No matching Proxmox nodes found</div>
+        <p class="muted small" style="margin:6px 0 0">Try a different search term or filter chip.</p>
+      </div>
     ` : `
       <div class="panel" style="text-align:center;padding:48px 20px">
         <div style="margin-bottom:10px;color:var(--muted)">${ico("nodes", "xl")}</div>
@@ -5258,6 +5384,36 @@ async function nodesPage(c) {
       </div>
     `}
   `;
+  const nodesSearch = $("#nodesSearchInput");
+  const nodesChips = $("#nodesFilterChips");
+  const nodesEmpty = $("#nodesEmptySearch");
+  let activeNodeFilter = "all";
+  const applyNodeFilter = () => {
+    const q = (nodesSearch?.value || "").toLowerCase().trim();
+    let visible = 0;
+    $$("#nodesGrid .node-card").forEach(card => {
+      const matchQ = !q || (card.dataset.search || "").includes(q);
+      const matchF = activeNodeFilter === "all"
+        || (activeNodeFilter === "enabled" && card.dataset.enabled === "1")
+        || (activeNodeFilter === "disabled" && card.dataset.enabled === "0")
+        || (activeNodeFilter === "muted" && card.dataset.muted === "1");
+      const show = matchQ && matchF;
+      card.style.display = show ? "" : "none";
+      if (show) visible++;
+    });
+    if (nodesEmpty) nodesEmpty.classList.toggle("hidden", visible > 0);
+  };
+  if (nodesSearch) nodesSearch.oninput = applyNodeFilter;
+  if (nodesChips) {
+    nodesChips.querySelectorAll("[data-node-filter]").forEach(btn => {
+      btn.onclick = () => {
+        activeNodeFilter = btn.dataset.nodeFilter;
+        nodesChips.querySelectorAll("[data-node-filter]").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        applyNodeFilter();
+      };
+    });
+  }
 }
 
 async function openNode(id) { state.currentNodeId = id; state.page = "node-details"; state.nodeTab = state.nodeTab || "overview"; await renderPage(); }
@@ -5694,7 +5850,7 @@ async function nodeDashboardPage(c) {
               ${node.location || node.country_code ? `<span class="badge">${renderCountryFlag(node.country_code, node.location)} ${esc(node.location || node.country_code.toUpperCase())}</span>` : ""}
               <span class="badge">PVE Node: <b>${esc(pveNode)}</b></span>
               <span class="badge">Proxmox VE ${esc(ver.version || '9.x')}</span>
-              <span class="badge">Host: ${esc(node.host)}:${node.port}</span>
+              <span class="badge">Host: ${blurSensitive(`${node.host}:${node.port}`, "Click to reveal node host")}</span>
               <span class="badge">Hosted VMs: <b>${vms.length}</b></span>
               ${st?.uptime ? `<span class="badge">${ico("clock", "sm")} Uptime: ${formatUptime(st.uptime)}</span>` : ''}
             </div>
@@ -5768,7 +5924,7 @@ function renderNodeTabContent(d) {
   if (state.nodeTab === "shell") {
     return `<div id="nodeShellPanel" class="panel node-shell-panel"><div class="terminal-modal-header"><div class="terminal-modal-title"><h3>${ico("code")} root@${esc(pveNode)} <span class="muted" style="font-weight:400;font-size:13px">(Proxmox Host Root Shell)</span></h3><div id="nodeShellStatusBadge" class="terminal-status-badge connecting"><span class="terminal-status-dot"></span><span id="nodeShellStatusText">Connecting…</span></div></div><div class="terminal-modal-actions"><button type="button" id="btnNodeShellCopy" title="Copy selected or full output">${ico("clipboard", "sm")} Copy Text</button><button type="button" id="btnNodeShellPaste" title="Paste clipboard into root shell">${ico("clipboard", "sm")} Paste</button><button type="button" id="btnNodeShellEnter" title="Send Enter key">${ico("cornerDownLeft", "sm")} Enter</button><button type="button" id="btnNodeShellCtrlC" title="Send Ctrl+C interrupt">${ico("code", "sm")} Ctrl+C</button><button type="button" id="btnNodeShellClear" title="Clear shell screen">${ico("trash", "sm")} Clear</button><button type="button" id="btnNodeShellReconnect" title="Reconnect root shell session">${ico("zap", "sm")} Reconnect</button><button type="button" id="btnNodeShellFullscreen" title="Toggle Fullscreen">${ico("external", "sm")} <span id="btnNodeShellFsText">Fullscreen</span></button></div></div><div class="terminal-screen-container" id="nodeShellScreenContainer"><div id="nodeShellMount"></div><div id="nodeShellOverlay" style="position:absolute;inset:0;background:rgba(5,8,17,0.88);backdrop-filter:blur(4px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:20;padding:24px;text-align:center"><div class="spinner" style="width:26px;height:26px;border:3px solid rgba(255,255,255,0.12);border-top-color:#38bdf8;border-radius:50%;animation:spin 0.8s linear infinite"></div><div id="nodeShellOverlayTitle" style="font-size:15px;font-weight:700;color:var(--text)">Connecting to Proxmox Node Root Shell…</div><div id="nodeShellOverlaySub" class="muted small" style="max-width:460px">Authenticating directly via Proxmox API token (zero Proxmox login required)…</div></div></div></div>`;
   }
-  return `<div class="spec-cards"><div class="spec-box"><h4>${ico("cpu")} Host System & Architecture</h4><div class="spec-row"><span class="k">Proxmox VE Manager</span><span class="v">${esc(ver.version || "9.2.2")}</span></div><div class="spec-row"><span class="k">Proxmox Release</span><span class="v">${esc(ver.release || "9.2")}</span></div><div class="spec-row"><span class="k">Proxmox Repository ID</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:11px">${esc(ver.repoid || "—")}</span></div><div class="spec-row"><span class="k">PVE Node Name</span><span class="v"><b>${esc(pveNode)}</b></span></div><div class="spec-row"><span class="k">Linux Kernel Version</span><span class="v">${esc(st?.kversion || "Linux 6.8+ (Proxmox VE kernel)")}</span></div><div class="spec-row"><span class="k">CGroup Engine</span><span class="v">${cluster["cgroup-mode"] ? `cgroup-mode ${cluster["cgroup-mode"]} (unified)` : "cgroup-mode 2 (systemd)"}</span></div><div class="spec-row"><span class="k">CPU Cores (Total Allocated)</span><span class="v">${summary.allocatedCpu} vCPUs across ${summary.total} VMs</span></div><div class="spec-row"><span class="k">Total Memory Provisioned</span><span class="v">${formatBytes(summary.allocatedMem)}</span></div><div class="spec-row"><span class="k">Total Disk Provisioned</span><span class="v">${formatBytes(summary.allocatedDisk)}</span></div><div class="spec-row"><span class="k">Node Uptime</span><span class="v">${st?.uptime ? formatUptime(st.uptime) : "Host Online"}</span></div></div><div class="spec-box"><h4>${ico("lock")} Connection & Security</h4><div class="spec-row"><span class="k">Panel Node Name</span><span class="v">${esc(node.name)}</span></div><div class="spec-row"><span class="k">Location</span><span class="v" style="display:inline-flex;align-items:center;gap:6px">${renderCountryFlag(node.country_code, node.location)} ${esc(node.location || (node.country_code ? node.country_code.toUpperCase() : "Not set"))}</span></div><div class="spec-row"><span class="k">Proxmox Host Address</span><span class="v">${esc(node.host)}</span></div><div class="spec-row"><span class="k">API Port</span><span class="v">${node.port || 8006}</span></div><div class="spec-row"><span class="k">API Token ID</span><span class="v" style="font-family:'Space Grotesk',monospace">${esc(node.token_id)}</span></div><div class="spec-row"><span class="k">SSL Fingerprint</span><span class="v" ${cluster.ssl_fingerprint ? `data-copy="${esc(cluster.ssl_fingerprint)}" data-copy-msg="SSL fingerprint copied!" title="Click to copy full fingerprint"` : ""} style="font-size:11px;font-family:'Space Grotesk',monospace;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:${cluster.ssl_fingerprint ? "pointer" : "default"}">${esc(cluster.ssl_fingerprint || "Verified via Proxmox cluster")}</span></div><div class="spec-row"><span class="k">TLS Verification</span><span class="v">${node.tls_verify ? '<span style="color:var(--green)">Enabled (Strict)</span>' : '<span style="color:var(--yellow)">Disabled (Self-signed)</span>'}</span></div><div class="spec-row"><span class="k">Down Notifications</span><span class="v">${node.muted ? '<span style="color:var(--amber)">Muted</span>' : '<span style="color:var(--green)">Active</span>'}</span></div><div class="spec-row"><span class="k">Panel Node Status</span><span class="v">${node.enabled ? '<span style="color:var(--green)">Enabled</span>' : '<span style="color:var(--red)">Disabled</span>'}</span></div><div class="spec-row"><span class="k">Total Network Adapters</span><span class="v">${net.length} NICs detected</span></div></div></div>`;
+  return `<div class="spec-cards"><div class="spec-box"><h4>${ico("cpu")} Host System & Architecture</h4><div class="spec-row"><span class="k">Proxmox VE Manager</span><span class="v">${esc(ver.version || "9.2.2")}</span></div><div class="spec-row"><span class="k">Proxmox Release</span><span class="v">${esc(ver.release || "9.2")}</span></div><div class="spec-row"><span class="k">Proxmox Repository ID</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:11px">${esc(ver.repoid || "—")}</span></div><div class="spec-row"><span class="k">PVE Node Name</span><span class="v"><b>${esc(pveNode)}</b></span></div><div class="spec-row"><span class="k">Linux Kernel Version</span><span class="v">${esc(st?.kversion || "Linux 6.8+ (Proxmox VE kernel)")}</span></div><div class="spec-row"><span class="k">CGroup Engine</span><span class="v">${cluster["cgroup-mode"] ? `cgroup-mode ${cluster["cgroup-mode"]} (unified)` : "cgroup-mode 2 (systemd)"}</span></div><div class="spec-row"><span class="k">CPU Cores (Total Allocated)</span><span class="v">${summary.allocatedCpu} vCPUs across ${summary.total} VMs</span></div><div class="spec-row"><span class="k">Total Memory Provisioned</span><span class="v">${formatBytes(summary.allocatedMem)}</span></div><div class="spec-row"><span class="k">Total Disk Provisioned</span><span class="v">${formatBytes(summary.allocatedDisk)}</span></div><div class="spec-row"><span class="k">Node Uptime</span><span class="v">${st?.uptime ? formatUptime(st.uptime) : "Host Online"}</span></div></div><div class="spec-box"><h4>${ico("lock")} Connection & Security</h4><div class="spec-row"><span class="k">Panel Node Name</span><span class="v">${esc(node.name)}</span></div><div class="spec-row"><span class="k">Location</span><span class="v" style="display:inline-flex;align-items:center;gap:6px">${renderCountryFlag(node.country_code, node.location)} ${esc(node.location || (node.country_code ? node.country_code.toUpperCase() : "Not set"))}</span></div><div class="spec-row"><span class="k">Proxmox Host Address</span><span class="v">${blurSensitive(node.host, "Click to reveal host address")}</span></div><div class="spec-row"><span class="k">API Port</span><span class="v">${node.port || 8006}</span></div><div class="spec-row"><span class="k">API Token ID</span><span class="v" style="font-family:'Space Grotesk',monospace">${blurSensitive(node.token_id, "Click to reveal Token ID")}</span></div><div class="spec-row"><span class="k">SSL Fingerprint</span><span class="v" style="font-size:11px;font-family:'Space Grotesk',monospace;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${cluster.ssl_fingerprint ? blurSensitive(cluster.ssl_fingerprint, "Click to reveal SSL fingerprint") : "Verified via Proxmox cluster"}</span></div><div class="spec-row"><span class="k">TLS Verification</span><span class="v">${node.tls_verify ? '<span style="color:var(--green)">Enabled (Strict)</span>' : '<span style="color:var(--yellow)">Disabled (Self-signed)</span>'}</span></div><div class="spec-row"><span class="k">Down Notifications</span><span class="v">${node.muted ? '<span style="color:var(--amber)">Muted</span>' : '<span style="color:var(--green)">Active</span>'}</span></div><div class="spec-row"><span class="k">Panel Node Status</span><span class="v">${node.enabled ? '<span style="color:var(--green)">Enabled</span>' : '<span style="color:var(--red)">Disabled</span>'}</span></div><div class="spec-row"><span class="k">Total Network Adapters</span><span class="v">${net.length} NICs detected</span></div></div></div>`;
 }
 
 function renderNodeLocationFields(location = "", countryCode = "", muted = false, prefix = "node") {
@@ -8931,10 +9087,9 @@ async function logsPage(c) {
         </div>
         <table class="mobile-cards">
           <thead><tr><th>TIME</th><th>USER</th><th>ACTION</th><th>DETAIL</th><th>IP</th></tr></thead>
-          <tbody id="logsTableBody">
-            ${logs.map(x => `<tr class="log-row" data-search="${esc(((x.username || "System") + " " + x.action + " " + (x.detail || "") + " " + (x.ip || "")).toLowerCase())}"><td data-label="TIME" style="font-family:'Space Grotesk',monospace;font-size:11.5px">${esc(x.created_at)}</td><td data-label="USER"><b>${esc(x.username || "System")}</b></td><td data-label="ACTION"><span class="tag" style="border-color:${x.action.includes('unassign') || x.action.includes('delete') ? 'rgba(239,68,68,0.35)' : 'var(--line-strong)'}">${esc(x.action)}</span></td><td data-label="DETAIL" style="max-width:380px;overflow-wrap:anywhere;word-break:break-word">${esc(x.detail || "")}</td><td data-label="IP" style="font-family:'Space Grotesk',monospace;color:var(--text-dim)">${esc(x.ip || "")}</td></tr>`).join("")}
-          </tbody>
+          <tbody id="logsTableBody"></tbody>
         </table>
+        <div id="logsPaginationWrap"></div>
       </div>
     ` : `
       <div class="panel" style="text-align:center;padding:52px 24px">
@@ -8946,14 +9101,41 @@ async function logsPage(c) {
       </div>
     `}
   `;
-  const logsSearch = $("#logsSearchInput");
-  if (logsSearch) {
-    logsSearch.oninput = () => {
-      const q = logsSearch.value.toLowerCase().trim();
-      $$("#logsTableBody .log-row").forEach(r => {
-        r.style.display = (r.dataset.search || "").includes(q) ? "" : "none";
-      });
+  if (logs.length) {
+    const logsBody = $("#logsTableBody");
+    const logsPgWrap = $("#logsPaginationWrap");
+    const logsSearch = $("#logsSearchInput");
+    let logsQuery = "";
+    const renderLogsSlice = (resetPage = false) => {
+      if (resetPage) state.logsPageNum = 1;
+      const filtered = logsQuery
+        ? logs.filter(x => (((x.username || "System") + " " + x.action + " " + (x.detail || "") + " " + (x.ip || "")).toLowerCase()).includes(logsQuery))
+        : logs;
+      const pg = paginateList(filtered, state.logsPageNum || 1, 25);
+      state.logsPageNum = pg.page;
+      if (logsBody) {
+        logsBody.innerHTML = pg.items.map(x => `<tr class="log-row"><td data-label="TIME" style="font-family:'Space Grotesk',monospace;font-size:11.5px">${esc(x.created_at)}</td><td data-label="USER"><b>${esc(x.username || "System")}</b></td><td data-label="ACTION"><span class="tag" style="border-color:${x.action.includes('unassign') || x.action.includes('delete') ? 'rgba(239,68,68,0.35)' : 'var(--line-strong)'}">${esc(x.action)}</span></td><td data-label="DETAIL" style="max-width:380px;overflow-wrap:anywhere;word-break:break-word">${esc(x.detail || "")}</td><td data-label="IP" style="font-family:'Space Grotesk',monospace;color:var(--text-dim)">${x.ip ? blurSensitive(x.ip, "Click to reveal IP address") : "—"}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">No matching audit events found.</td></tr>`;
+      }
+      if (logsPgWrap) {
+        logsPgWrap.innerHTML = renderPaginationBar(pg, "data-logs-pg");
+        logsPgWrap.querySelectorAll("[data-logs-pg]").forEach(btn => {
+          btn.onclick = () => {
+            const p = Number(btn.dataset.logsPg);
+            if (!p || btn.disabled) return;
+            state.logsPageNum = p;
+            renderLogsSlice(false);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          };
+        });
+      }
     };
+    renderLogsSlice(true);
+    if (logsSearch) {
+      logsSearch.oninput = () => {
+        logsQuery = logsSearch.value.toLowerCase().trim();
+        renderLogsSlice(true);
+      };
+    }
   }
 }
 
@@ -9050,16 +9232,16 @@ async function apiKeysPage(c) {
                       ${!k.allowed_ips || k.allowed_ips === "*" ? `
                         <span class="muted small" style="font-size:10.5px">${ico("globe", "sm")} Any IP</span>
                       ` : `
-                        <span class="badge" style="background:rgba(56,189,248,0.1);color:#38bdf8;border-color:rgba(56,189,248,0.3);font-size:10.5px;padding:2px 7px" title="${esc(k.allowed_ips)}">
-                          ${ico("shield", "sm")} ${ipCount} IP${ipCount === 1 ? "" : "s"}
+                        <span class="badge" style="background:rgba(56,189,248,0.1);color:#38bdf8;border-color:rgba(56,189,248,0.3);font-size:10.5px;padding:2px 7px">
+                          ${ico("shield", "sm")} ${ipCount} IP${ipCount === 1 ? "" : "s"}: ${blurSensitive(k.allowed_ips, "Click to reveal allowed IPs")}
                         </span>
                       `}
                     </div>
                   </td>
                   <td>
                     <div style="font-family:'Space Grotesk',monospace;font-size:12px;color:#e2e8f0">${k.rate_limit} req/min</div>
-                    <div class="small muted" title="${k.last_used_at ? 'Last used from ' + esc(k.last_used_ip || 'unknown') : 'Never used'}">
-                      <b>${(k.request_count || 0).toLocaleString()}</b> reqs · ${k.last_used_at ? formatTimeAgo(k.last_used_at) : 'Unused'}
+                    <div class="small muted">
+                      <b>${(k.request_count || 0).toLocaleString()}</b> reqs · ${k.last_used_at ? `${formatTimeAgo(k.last_used_at)}${k.last_used_ip ? ` · ${blurSensitive(k.last_used_ip, "Click to reveal last IP")}` : ""}` : 'Unused'}
                     </div>
                   </td>
                   <td>
@@ -9920,10 +10102,10 @@ async function profilePage(c) {
 
             <!-- LIVE PREVIEW ROW -->
             <div class="image-preview-row" style="margin-top:8px">
-              <div class="image-thumb-box" id="avatarThumbBox" style="width:48px;height:48px;border-radius:12px;overflow:hidden">
+              <div class="image-thumb-box" id="avatarThumbBox">
                 ${avatarUrl 
-                  ? `<img src="${esc(avatarUrl)}" alt="Avatar" style="width:100%;height:100%;object-fit:cover" onerror="this.outerHTML='<span class=\\'brand-mark\\' style=\\'width:48px;height:48px;font-size:18px\\'>${esc((u.username?.[0] || 'U').toUpperCase())}</span>'">` 
-                  : `<span class="brand-mark" style="width:48px;height:48px;font-size:18px">${esc((u.username?.[0] || 'U').toUpperCase())}</span>`}
+                  ? `<img src="${esc(avatarUrl)}" alt="Avatar" referrerpolicy="no-referrer" onerror="this.outerHTML='<span class=\\'brand-mark\\' style=\\'width:52px;height:52px;border-radius:50%;font-size:18px\\'>${esc((u.username?.[0] || 'U').toUpperCase())}</span>'">` 
+                  : `<span class="brand-mark" style="width:52px;height:52px;border-radius:50%;font-size:18px">${esc((u.username?.[0] || 'U').toUpperCase())}</span>`}
               </div>
               <div class="image-preview-info">
                 <div style="font-size:13px;font-weight:600;color:var(--text)" id="avatarStatusText">${avatarUrl ? 'Custom Avatar Active' : 'Default Monogram Active'}</div>
@@ -10396,6 +10578,13 @@ function initProfileControllers() {
     const sideAvatar = $(".sidebar .user-mini .avatar");
     if (sideAvatar) {
       sideAvatar.outerHTML = renderUserAvatar({ ...state.user, avatar_url: avatarUrl }, "avatar");
+    }
+    const convoySideAvatar = $(".convoy-user-card .convoy-avatar-circle");
+    if (convoySideAvatar) {
+      const initials = (state.user?.username || "U").slice(0, 2).toUpperCase();
+      convoySideAvatar.innerHTML = avatarUrl
+        ? `<img src="${esc(avatarUrl)}" alt="${esc(state.user?.username || 'User')}" referrerpolicy="no-referrer" onerror="this.remove()">`
+        : esc(initials);
     }
     const sideUsername = $("#sidebarUsername");
     if (sideUsername && inpUsername?.value) {
@@ -12609,7 +12798,7 @@ async function renderAdminConvoyOverview(c) {
             <span class="v">${formatBytes(diskUsed)} / ${diskTotal > 0 ? formatBytes(diskTotal) : "—"}</span>
           </div>
           <div class="convoy-bar-track"><div class="convoy-bar-fill" style="width:${Math.min(100, Math.max(0, parseFloat(diskPct)))}%"></div></div>
-          <div class="convoy-cap-foot">${diskPct}% allocated storage</div>
+          <div class="convoy-cap-foot">${diskPct}% allocated across ${(() => { const pCnt = (nodeHealth || []).reduce((a, n) => a + Number(n.storagePools || 0), 0); const lCnt = (nodeHealth || []).reduce((a, n) => a + Number(n.lvmThinPools || 0), 0); return pCnt > 0 ? `${pCnt} storage pool${pCnt > 1 ? "s" : ""}${lCnt > 0 ? ` (incl. ${lCnt} LVM)` : ""}` : "cluster storage"; })()}</div>
         </div>
 
         <div class="convoy-mini-stats">
@@ -12637,7 +12826,10 @@ async function renderAdminConvoyOverview(c) {
             <h2>Errors &amp; System Alerts</h2>
             <p>Live node failures, Proxmox task errors, depleted pools &amp; alerts.</p>
           </div>
-          <div class="convoy-icon-box" style="${hasAttention ? 'color:var(--red);border-color:rgba(239,68,68,0.3)' : ''}">${ico("alert", "sm")}</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            ${(failedTasks.length || errorAuditLogs.length) ? `<button type="button" class="btn ghost small" id="clearAdminAlertsBtn" title="Clear resolved task errors &amp; audit alerts">${ico("trash", "sm")} Clear</button>` : ""}
+            <div class="convoy-icon-box" style="${hasAttention ? 'color:var(--red);border-color:rgba(239,68,68,0.3)' : ''}">${ico("alert", "sm")}</div>
+          </div>
         </div>
 
         ${!hasAttention ? `
@@ -12651,7 +12843,7 @@ async function renderAdminConvoyOverview(c) {
             ${offlineNodes.map(n => `
               <a href="/admin/nodes/${n.id}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid rgba(239,68,68,0.3);border-radius:7px;background:rgba(239,68,68,0.06)">
                 <div style="min-width:0">
-                  <div style="font-weight:700;font-size:12.5px;color:var(--red)">Node Offline: ${esc(n.name)} (${esc(n.host)})</div>
+                  <div style="font-weight:700;font-size:12.5px;color:var(--red)">Node Offline: ${esc(n.name)} (${blurSensitive(n.host, "Click to reveal node host")})</div>
                   <div class="small muted" style="margin-top:2px;word-break:break-word">${esc(n.error || "Connection failed or timed out")}</div>
                 </div>
                 <span class="tag" style="color:var(--red);border-color:rgba(239,68,68,0.3);flex-shrink:0">OFFLINE</span>
@@ -12733,7 +12925,7 @@ async function renderAdminConvoyOverview(c) {
           ${nodeHealth.map(n => `
             <a href="/admin/nodes/${n.id}" class="k2-list-row">
               <div style="flex:1;min-width:0">
-                <div style="font-weight:600;font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(n.name)} <span class="muted small">(${esc(n.host)}:${n.port || 8006})</span></div>
+                <div style="font-weight:600;font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(n.name)} <span class="muted small">(${blurSensitive(`${n.host}:${n.port || 8006}`, "Click to reveal node IP/host")})</span></div>
                 <div class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${n.online ? `CPU ${n.cpuPct}% · RAM ${formatBytes(n.memUsed)} / ${n.memTotal ? formatBytes(n.memTotal) : "—"}` : esc(n.error || "Disabled")}</div>
               </div>
               ${n.online
@@ -12767,6 +12959,21 @@ async function renderAdminConvoyOverview(c) {
   `;
 
   const bindCheckBtn = () => {
+    const clearAlertsBtn = $("#clearAdminAlertsBtn");
+    if (clearAlertsBtn && !clearAlertsBtn.dataset.bound) {
+      clearAlertsBtn.dataset.bound = "1";
+      clearAlertsBtn.onclick = async () => {
+        clearAlertsBtn.disabled = true;
+        try {
+          await api("/admin/overview/clear-alerts", { method: "POST" });
+          toast("Errors & system alerts cleared!");
+          await renderAdminConvoyOverview(c);
+        } catch (err) {
+          toast(err.message || "Failed to clear alerts.", "error");
+          clearAlertsBtn.disabled = false;
+        }
+      };
+    }
     const checkBtn = $("#checkPanelUpdateBtn");
     if (!checkBtn) return;
     checkBtn.onclick = async () => {

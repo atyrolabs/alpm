@@ -1,10 +1,11 @@
-# ALPM — Proxmox VPS Management Panel (v3.0)
+# ALPM — Proxmox VPS Management Panel (v3.1)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/ALPM-v3.0-orange?style=for-the-badge" alt="ALPM Version">
+  <img src="https://img.shields.io/badge/ALPM-v3.1-orange?style=for-the-badge" alt="ALPM Version">
   <img src="https://img.shields.io/badge/Developer-Atyro%20Labs-white?style=for-the-badge" alt="Atyro Labs">
   <img src="https://img.shields.io/badge/Platform-Proxmox%20VE%207%20%2F%208%20%2F%209-orange?style=for-the-badge" alt="Proxmox VE">
   <img src="https://img.shields.io/badge/Node.js-20%2B-green?style=for-the-badge" alt="Node.js">
+  <img src="https://img.shields.io/badge/Mobile%20App%20UI-Optimized-8b5cf6?style=for-the-badge" alt="Mobile App UI">
   <img src="https://img.shields.io/badge/noVNC%20%2B%20xterm.js-Consoles-0ea5e9?style=for-the-badge" alt="noVNC and xterm.js">
   <img src="https://img.shields.io/badge/Discord%202FA-Enabled-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord 2FA">
   <img src="https://img.shields.io/badge/Encryption-HKDF--SHA256%20%2B%20AES--256--GCM-10b981?style=for-the-badge" alt="Encryption">
@@ -25,23 +26,36 @@
 
 ## 🚀 Introduction
 
-**ALPM (Atyro Labs Proxmox Management) v3.0** is a full-featured Proxmox VE VPS management panel developed by **Atyro Labs**.
+**ALPM (Atyro Labs Proxmox Management) v3.1** is a full-featured Proxmox VE VPS management panel developed by **Atyro Labs**.
 
-Built on **Node.js, Express.js, EJS, SQLite (`better-sqlite3`), and Socket.IO** communicating directly with the official Proxmox VE REST API, ALPM v3.0 provides a fast, responsive, multi-view control panel for provisioning, monitoring, and managing **QEMU/KVM Virtual Machines** and **LXC Containers** across multiple Proxmox nodes — including Cloudflare-proxied endpoints.
+Built on **Node.js, Express.js, EJS, SQLite (`better-sqlite3`), and Socket.IO** communicating directly with the official Proxmox VE REST API, ALPM v3.1 provides a fast, app-like, multi-view control panel for provisioning, monitoring, and managing **QEMU/KVM Virtual Machines** and **LXC Containers** across multiple Proxmox nodes — including Cloudflare-proxied endpoints.
 
-### ✨ What's New in v3.0
+### ✨ What's New in v3.1
 
-- **Modular EJS Views & Dark/Light Matte UI**: Dedicated server-rendered views (`views/auth/`, `views/user/`, `views/admin/`) with a sleek dark/light theme, sidebar navigation, and mobile-optimized responsive layouts.
-- **Graphical noVNC + xterm.js Consoles**: Built-in **noVNC** graphical VNC console for KVM/LXC VMs, **xterm.js** serial/container terminal, and an admin-only **Proxmox Node Root Shell** (`xterm.js`) directly inside Node Details.
-- **Cloudflare Proxied Proxmox Node Support**: Connect Proxmox VE nodes behind Cloudflare Proxy (`https://<domain>:443`) or direct IP (`:8006`) with proper TLS SNI and timeout resilience.
-- **Full Proxmox VE Hardware Parity (Create & Edit)**:
-  - Custom **CPU Sockets** (`1–128`), vCPU cores, CPU models (`host`, `x86-64-v2-AES`, `x86-64-v3`, etc.), NUMA, CPU limits/units.
-  - All **14 Proxmox Display / VGA** adapters (`std`, `virtio`, `virtio-gl`, `qxl`–`qxl4`, `vmware`, `cirrus`, `serial0`–`serial3`, `none`), **Q35 / i440fx** machine types, **SeaBIOS / OVMF (UEFI)**, **SCSI controllers**, **Disk Cache** modes, and **NIC models** (`virtio`, `e1000`, `e1000e`, `vmxnet3`, `rtl8139`, etc.).
-- **Dynamic OS CDN Icons & Guest Agent Detection**: Automatic OS icon resolution (`thesvg.org`) and real OS/ISO/Cloud-Init image labels via Proxmox **QEMU Guest Agent** (`agent/get-osinfo`), Cloud-Init metadata, and mounted ISO detection.
-- **Node Locations, Country Flags & Alert Muting**: Assign ISO country flags (`flagcdn.com`) to Proxmox nodes, mute noisy node alerts per node, and keep node-down alerts strictly admin-only.
-- **Safe OS Reinstall**: Reinstalling a VPS preserves its original CPU, RAM, disk size, and IP/network configuration.
-- **Admin Overview & Upstream Version Check**: Live cluster capacity overview, recent audit events, and one-click upstream version check against `atyrolabs/alpm`.
-- **Hardened Security & Encryption**: **HKDF-SHA256 + AES-256-GCM** credential encryption at rest, `session_version` instant session invalidation, strict CSRF + Origin checks, WebSocket session-cookie binding, zero-trust file shield, and user-enumeration protection.
+- **Native Mobile App UI/UX**:
+  - Fixed frosted-glass **Mobile Bottom Navigation Bar** (`Home`, `Servers`, elevated `+ Deploy` pill, `Nodes`, `Menu`) with safe-area notch/gesture-bar support and auto-hide when the drawer opens.
+  - Smooth spring slide-in sidebar drawer (`z-index: 900`), bottom-sheet modals (`92dvh`), sticky frosted topbar, horizontal swipeable filter & tab pills, compact **2+1 KPI grid** and **3-column capacity strip** on `/admin`, and **PWA meta tags** (`mobile-web-app-capable`).
+  - Fixed mobile `.page-head` vertical gap and perfected circular **avatar framing** (`aspect-ratio: 1/1`, `object-fit: cover`) with live sidebar avatar sync.
+- **Multi-Node VMID Collision Fix**: Strictly scoped live WebSocket telemetry (`pollLiveMetrics`), batch stats, and profile status maps to **`node_id:vmid`** so multiple Proxmox nodes sharing the same VMIDs (e.g., `102`, `105`) never overwrite each other's status or uptime.
+- **LVM-Thin & Full Storage Pool Aggregation (`/admin`)**: Cluster Disk capacity now aggregates all active Proxmox storage pools (`lvmthin`, `lvm`, `zfspool`, `rbd`, `dir`, etc.) with shared-pool deduplication and rootfs fallback.
+- **Privacy Click-to-Reveal Blur (`.sensitive-blur`)**: Sensitive frontend values (IP addresses, Token IDs, Node Hosts, SSL Fingerprints, MAC addresses, SMBIOS UUIDs, and API key allowed/last IPs) are blurred by default for safe screenshots/screen-sharing — click once to reveal, click again to hide.
+- **Fast Pagination & Live Search**:
+  - Reusable pagination bar (`Showing X–Y of Z`, `Prev` / page numbers / `Next`) on `/servers` (**12/page**), `/admin/tasks` (**20/page**), and `/admin/logs` (**25/page**).
+  - Live instant search & filter chips on **`/admin/nodes`**, **`/servers`**, and **`/admin/users`**.
+- **Admin Alerts Clear & Tasks Overflow Fix**:
+  - Added **`Clear`** button (`POST /api/admin/overview/clear-alerts`) on `/admin` **Errors & System Alerts** to dismiss resolved task/audit alerts while still showing any new errors immediately.
+  - Fixed `/admin/tasks` horizontal clipping on long Proxmox error strings with wrapped expandable error messages and mobile card layout.
+- **Clean Repository**: Removed legacy `index.html`, duplicate API docs, empty DB stubs, and old backup archives.
+
+### Earlier in v3.0
+
+- **Modular EJS Views & Dark/Light Matte UI** (`views/auth/`, `views/user/`, `views/admin/`)
+- **Graphical noVNC + xterm.js Consoles** & admin-only **Proxmox Node Root Shell**
+- **Cloudflare Proxied Proxmox Node Support** (`https://<domain>:443`)
+- **Full Proxmox VE Hardware Parity** (custom CPU Sockets `1–128`, all 14 VGA adapters, Q35/i440fx, SeaBIOS/OVMF, SCSI controllers, Disk Cache, NIC models)
+- **Dynamic OS CDN Icons (`thesvg.org`) & QEMU Guest Agent OS Detection**
+- **Node Locations, Country Flags (`flagcdn.com`), Alert Muting & Safe OS Reinstall**
+- **HKDF-SHA256 + AES-256-GCM Encryption, `session_version`, CSRF/Origin & Zero-Trust File Shield**
 
 ---
 

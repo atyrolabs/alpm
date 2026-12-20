@@ -166,9 +166,9 @@
       <div class="side-bottom">
         <div class="convoy-user-card">
           <a href="/profile" class="convoy-user-card-link" title="Account Settings">
-            <span class="convoy-avatar-circle" style="width:30px;height:30px;background:#1f2937">
+            <span class="convoy-avatar-circle" style="background:#1f2937">
               <% if (user && user.avatar_url) { %>
-                <img src="<%= user.avatar_url %>" alt="<%= displayName %>" onerror="this.remove()">
+                <img src="<%= user.avatar_url %>" alt="<%= displayName %>" referrerpolicy="no-referrer" onerror="this.remove()">
               <% } else { %>
                 <%= initials %>
               <% } %>

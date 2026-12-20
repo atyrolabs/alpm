@@ -67,7 +67,7 @@ const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY;
 // PANEL VERSION & GITHUB UPDATE CHECKER
 // ==========================================
 // Update PANEL_VERSION here when releasing a new panel version.
-const PANEL_VERSION = "v3.0";
+const PANEL_VERSION = "v3.1";
 const PANEL_VERSION_URL = "https://github.com/atyrolabs/alpm/blob/main/version";
 const PANEL_VERSION_CACHE_TTL_MS = 10 * 60 * 1000;
 let panelVersionCache = null;
@@ -3218,8 +3218,7 @@ app.get("/api/user/profile", requireAuth, async (req, res, next) => {
           if (clusterRes.ok) {
             for (const item of clusterRes.items) {
               const st = item.status || "stopped";
-              pveVmMap.set(`${nId}_${item.vmid}`, st);
-              pveVmMap.set(Number(item.vmid), st);
+              pveVmMap.set(`${nId}_${Number(item.vmid)}`, st);
             }
           }
         }
@@ -3227,7 +3226,7 @@ app.get("/api/user/profile", requireAuth, async (req, res, next) => {
     }));
 
     const servers = serverRows.map(s => {
-      const liveStatus = pveVmMap.get(`${s.node_id}_${s.vmid}`) || pveVmMap.get(Number(s.vmid)) || "stopped";
+      const liveStatus = pveVmMap.get(`${s.node_id}_${Number(s.vmid)}`) || "unknown";
       return {
         id: s.id,
         name: s.name,
@@ -6080,18 +6079,57 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
           pve(node, "GET", "/cluster/tasks", undefined, { timeout: 3500 }).catch(() => [])
         ]);
         let nodeMemUsed = 0, nodeMemTotal = 0, nodeCpuSum = 0, nodeOnlineCount = 0, pveNodeNames = [];
+        let nodeDiskUsed = 0, nodeDiskTotal = 0, nodeRootUsed = 0, nodeRootTotal = 0;
+        const seenSharedPools = new Set();
+        let nodeStoragePoolCount = 0;
+        let nodeLvmThinCount = 0;
         if (Array.isArray(nodesList) && nodesList.length) {
           for (const p of nodesList) {
             memUsed += Number(p.mem || 0);
             memTotal += Number(p.maxmem || 0);
-            diskUsed += Number(p.disk || 0);
-            diskTotal += Number(p.maxdisk || 0);
+            nodeRootUsed += Number(p.disk || 0);
+            nodeRootTotal += Number(p.maxdisk || 0);
             nodeMemUsed += Number(p.mem || 0);
             nodeMemTotal += Number(p.maxmem || 0);
             if (p.cpu !== undefined && p.cpu !== null) nodeCpuSum += Number(p.cpu || 0) * 100;
             if (p.node) pveNodeNames.push(p.node);
             if (p.status !== "offline") nodeOnlineCount++;
           }
+          const storageResults = await Promise.allSettled(
+            pveNodeNames.map(pn => pve(node, "GET", `/nodes/${encodeURIComponent(pn)}/storage`, undefined, { timeout: 3500 }))
+          );
+          let hasAnyPool = false;
+          let storageDiskUsed = 0;
+          let storageDiskTotal = 0;
+          for (const sr of storageResults) {
+            if (sr.status !== "fulfilled" || !Array.isArray(sr.value)) continue;
+            for (const st of sr.value) {
+              if (!st || st.enabled === 0 || st.active === 0) continue;
+              const tot = Number(st.total || 0);
+              const used = Number(st.used || 0);
+              if (tot <= 0) continue;
+              const stName = String(st.storage || "").trim();
+              const stType = String(st.type || "").toLowerCase();
+              if (st.shared === 1 && stName) {
+                if (seenSharedPools.has(stName)) continue;
+                seenSharedPools.add(stName);
+              }
+              hasAnyPool = true;
+              nodeStoragePoolCount++;
+              if (stType === "lvmthin" || stType === "lvm") nodeLvmThinCount++;
+              storageDiskUsed += used;
+              storageDiskTotal += tot;
+            }
+          }
+          if (hasAnyPool && storageDiskTotal > 0) {
+            nodeDiskUsed = storageDiskUsed;
+            nodeDiskTotal = storageDiskTotal;
+          } else {
+            nodeDiskUsed = nodeRootUsed;
+            nodeDiskTotal = nodeRootTotal;
+          }
+          diskUsed += nodeDiskUsed;
+          diskTotal += nodeDiskTotal;
         }
         nodeHealth.push({
           id: node.id,
@@ -6104,7 +6142,11 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
           pveNodes: pveNodeNames.length || 1,
           cpuPct: nodeOnlineCount > 0 ? Number((nodeCpuSum / Math.max(1, nodesList.length)).toFixed(1)) : 0,
           memUsed: nodeMemUsed,
-          memTotal: nodeMemTotal
+          memTotal: nodeMemTotal,
+          diskUsed: nodeDiskUsed,
+          diskTotal: nodeDiskTotal,
+          storagePools: nodeStoragePoolCount,
+          lvmThinPools: nodeLvmThinCount
         });
         if (Array.isArray(tasksList)) {
           for (const t of tasksList) {
@@ -6153,7 +6195,18 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
   } catch {}
 
   const recentLogs = db.prepare("SELECT a.*,u.username FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 30").all();
-  const errorAuditLogs = db.prepare(`
+  let alertsClearedAtMs = 0;
+  try {
+    const clrRow = db.prepare("SELECT value FROM settings WHERE key='alerts_cleared_at'").get();
+    if (clrRow && clrRow.value) {
+      const parsed = Number(clrRow.value);
+      alertsClearedAtMs = Number.isFinite(parsed) && parsed > 0 ? parsed : (Date.parse(clrRow.value) || 0);
+    }
+  } catch {}
+  const filteredFailedTasks = alertsClearedAtMs > 0
+    ? failedTasks.filter(t => !t.starttime || (Number(t.starttime) * 1000) > alertsClearedAtMs)
+    : failedTasks;
+  const rawErrorAuditLogs = db.prepare(`
     SELECT a.*, u.username
     FROM audit_logs a
     LEFT JOIN users u ON u.id=a.user_id
@@ -6166,6 +6219,12 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
     ORDER BY a.id DESC
     LIMIT 12
   `).all();
+  const errorAuditLogs = alertsClearedAtMs > 0
+    ? rawErrorAuditLogs.filter(l => {
+        const ts = Date.parse(String(l.created_at || "").replace(" ", "T") + (String(l.created_at || "").includes("Z") ? "" : "Z"));
+        return !isNaN(ts) && ts > alertsClearedAtMs;
+      })
+    : rawErrorAuditLogs;
 
   res.json({
     version: versionInfo,
@@ -6179,7 +6238,7 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
     disabledNodes: disabledNodesCount,
     offlineNodes,
     nodeHealth,
-    failedTasks: failedTasks.slice(0, 10),
+    failedTasks: filteredFailedTasks.slice(0, 10),
     depletedTemplates,
     errorAuditLogs,
     capacity: {
@@ -6193,6 +6252,16 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
     },
     recentLogs
   });
+});
+
+app.post("/api/admin/overview/clear-alerts", requireAuth, requireAdmin, (req, res) => {
+  try {
+    const nowMs = String(Date.now());
+    db.prepare("INSERT INTO settings(key, value) VALUES('alerts_cleared_at', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(nowMs);
+    res.json({ ok: true, clearedAt: Number(nowMs), message: "Errors & system alerts cleared." });
+  } catch (e) {
+    res.status(500).json({ error: e.message || "Failed to clear alerts." });
+  }
 });
 app.get("/api/admin/users", requireAuth, requireAdmin, (req, res) => {
   const users = db.prepare("SELECT id, uuid, username, email, role, active, created_at, avatar_url FROM users ORDER BY id DESC").all();
@@ -10664,14 +10733,14 @@ async function pollLiveMetrics() {
 
     if (!allServers.length) return;
 
-    // 1. Fetch /cluster/resources?type=vm for each node in parallel (using short-TTL cache & fast offline fail)
+    // 1. Fetch /cluster/resources?type=vm for each node in parallel (strictly keyed by node_id:vmid to prevent cross-node collisions)
     const pveVmMap = new Map();
     await Promise.allSettled(nodes.map(async (n) => {
       try {
         const resCluster = await getNodeClusterVmsCached(n, { timeout: 5500, ttlMs: 3500 });
         if (resCluster.ok) {
           for (const item of resCluster.items) {
-            pveVmMap.set(Number(item.vmid), item);
+            pveVmMap.set(`${n.id}:${Number(item.vmid)}`, item);
           }
         }
       } catch (e) {}
@@ -10680,7 +10749,7 @@ async function pollLiveMetrics() {
     // 2. Map metrics for all DB servers
     const statsList = [];
     for (const s of allServers) {
-      const pveVm = pveVmMap.get(Number(s.vmid));
+      const pveVm = pveVmMap.get(`${s.node_id}:${Number(s.vmid)}`);
       let status = "unknown";
       let uptime = 0;
       let cpu = 0;
@@ -10849,13 +10918,13 @@ async function sendImmediateBatchStats(targetSocket) {
       try {
         const resCluster = await getNodeClusterVmsCached(n, { timeout: 5500 });
         if (resCluster.ok) {
-          for (const item of resCluster.items) pveVmMap.set(Number(item.vmid), item);
+          for (const item of resCluster.items) pveVmMap.set(`${n.id}:${Number(item.vmid)}`, item);
         }
       } catch (e) {}
     }));
 
     const stats = servers.map(s => {
-      const pveVm = pveVmMap.get(Number(s.vmid)) || {};
+      const pveVm = pveVmMap.get(`${s.node_id}:${Number(s.vmid)}`) || {};
       const status = pveVm.status || "unknown";
       const uptime = pveVm.uptime || 0;
       const cpu = pveVm.cpu || 0;

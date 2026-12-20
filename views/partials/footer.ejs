@@ -12,6 +12,70 @@
     </main>
   </div>
 </div>
+<% const __isAdm = (typeof user !== 'undefined' && user && user.role === 'admin'); %>
+<nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Mobile Navigation">
+  <a href="<%= __isAdm ? '/admin' : '/' %>" class="mbn-item" data-mbn="home">
+    <span class="mbn-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg></span>
+    <span class="mbn-lbl">Home</span>
+  </a>
+  <a href="/servers" class="mbn-item" data-mbn="servers">
+    <span class="mbn-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><line x1="7" y1="7" x2="7.01" y2="7"/><line x1="7" y1="17" x2="7.01" y2="17"/></svg></span>
+    <span class="mbn-lbl">Servers</span>
+  </a>
+  <% if (__isAdm) { %>
+  <a href="/admin/create-vps" class="mbn-item mbn-center" data-mbn="deploy">
+    <span class="mbn-ico mbn-fab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span>
+    <span class="mbn-lbl">Deploy</span>
+  </a>
+  <a href="/admin/nodes" class="mbn-item" data-mbn="nodes">
+    <span class="mbn-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg></span>
+    <span class="mbn-lbl">Nodes</span>
+  </a>
+  <% } else { %>
+  <a href="/profile" class="mbn-item" data-mbn="profile">
+    <span class="mbn-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+    <span class="mbn-lbl">Account</span>
+  </a>
+  <% } %>
+  <button type="button" class="mbn-item" id="mbnMenuBtn" data-mbn="menu" aria-label="Open menu">
+    <span class="mbn-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></span>
+    <span class="mbn-lbl">Menu</span>
+  </button>
+</nav>
+<script>
+  (function () {
+    function syncMbnActive() {
+      var nav = document.getElementById("mobileBottomNav");
+      if (!nav) return;
+      var p = (window.location.pathname || "/").replace(/\/+$/, "") || "/";
+      var items = nav.querySelectorAll(".mbn-item");
+      items.forEach(function (el) { el.classList.remove("active"); });
+      var key = "home";
+      if (p.indexOf("/servers") === 0 || p.indexOf("/admin/servers") === 0) key = "servers";
+      else if (p.indexOf("/admin/create-vps") === 0) key = "deploy";
+      else if (p.indexOf("/admin/nodes") === 0) key = "nodes";
+      else if (p.indexOf("/profile") === 0) key = "profile";
+      else if (p === "/" || p === "/dashboard" || p === "/admin") key = "home";
+      else key = "menu";
+      var target = nav.querySelector('[data-mbn="' + key + '"]');
+      if (target) target.classList.add("active");
+    }
+    syncMbnActive();
+    window.addEventListener("popstate", syncMbnActive);
+    document.addEventListener("click", function (e) {
+      var btn = e.target.closest && e.target.closest("#mbnMenuBtn");
+      if (btn) {
+        var menuBtn = document.getElementById("menuBtn");
+        if (menuBtn) { menuBtn.click(); return; }
+        var sb = document.querySelector(".sidebar, .convoy-sidebar");
+        var bd = document.getElementById("sidebarBackdrop");
+        if (sb) sb.classList.toggle("open");
+        if (bd) bd.classList.toggle("open");
+      }
+      setTimeout(syncMbnActive, 60);
+    });
+  })();
+</script>
 <% } %>
 <div id="modalRoot"></div>
 <div id="confirmRoot"></div>
@@ -22,6 +86,6 @@
 <script src="/socket.io/socket.io.js" data-cfasync="false"></script>
 <script src="/xterm/lib/xterm.js?v=5.3.0" data-cfasync="false"></script>
 <script src="/xterm-addon-fit/lib/xterm-addon-fit.js?v=0.8.0" data-cfasync="false"></script>
-<script src="/assets/panel-core.js?v=29"></script></script>
+<script src="/assets/panel-core.js?v=36"></script>
 </body>
 </html>
