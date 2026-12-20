@@ -6061,6 +6061,9 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
   let memTotal = 0;
   let diskUsed = 0;
   let diskTotal = 0;
+  const globalSeenPveNodes = new Set();
+  const globalSeenLocalPools = new Set();
+  const globalSeenSharedPools = new Set();
   const offlineNodes = [];
   const nodeHealth = [];
   const failedTasks = [];
@@ -6080,39 +6083,53 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
         ]);
         let nodeMemUsed = 0, nodeMemTotal = 0, nodeCpuSum = 0, nodeOnlineCount = 0, pveNodeNames = [];
         let nodeDiskUsed = 0, nodeDiskTotal = 0, nodeRootUsed = 0, nodeRootTotal = 0;
-        const seenSharedPools = new Set();
         let nodeStoragePoolCount = 0;
         let nodeLvmThinCount = 0;
         if (Array.isArray(nodesList) && nodesList.length) {
-          for (const p of nodesList) {
-            memUsed += Number(p.mem || 0);
-            memTotal += Number(p.maxmem || 0);
-            nodeRootUsed += Number(p.disk || 0);
-            nodeRootTotal += Number(p.maxdisk || 0);
+          const ownPveName = String(node.name || "").trim().toLowerCase();
+          const matchedOwn = nodesList.find(p => String(p.node || "").trim().toLowerCase() === ownPveName);
+          const relevantNodes = matchedOwn ? [matchedOwn] : (nodesList.length === 1 ? nodesList : [nodesList[0]]);
+          for (const p of relevantNodes) {
+            const pKey = String(p.node || "").trim().toLowerCase();
             nodeMemUsed += Number(p.mem || 0);
             nodeMemTotal += Number(p.maxmem || 0);
             if (p.cpu !== undefined && p.cpu !== null) nodeCpuSum += Number(p.cpu || 0) * 100;
             if (p.node) pveNodeNames.push(p.node);
             if (p.status !== "offline") nodeOnlineCount++;
+            if (!pKey || !globalSeenPveNodes.has(pKey)) {
+              if (pKey) globalSeenPveNodes.add(pKey);
+              memUsed += Number(p.mem || 0);
+              memTotal += Number(p.maxmem || 0);
+              nodeRootUsed += Number(p.disk || 0);
+              nodeRootTotal += Number(p.maxdisk || 0);
+            }
           }
           const storageResults = await Promise.allSettled(
-            pveNodeNames.map(pn => pve(node, "GET", `/nodes/${encodeURIComponent(pn)}/storage`, undefined, { timeout: 3500 }))
+            pveNodeNames.map(async (pn) => ({
+              pveNode: pn,
+              pools: await pve(node, "GET", `/nodes/${encodeURIComponent(pn)}/storage`, undefined, { timeout: 3500 })
+            }))
           );
           let hasAnyPool = false;
           let storageDiskUsed = 0;
           let storageDiskTotal = 0;
           for (const sr of storageResults) {
-            if (sr.status !== "fulfilled" || !Array.isArray(sr.value)) continue;
-            for (const st of sr.value) {
+            if (sr.status !== "fulfilled" || !Array.isArray(sr.value?.pools)) continue;
+            const pnKey = String(sr.value.pveNode || "").trim().toLowerCase();
+            for (const st of sr.value.pools) {
               if (!st || st.enabled === 0 || st.active === 0) continue;
               const tot = Number(st.total || 0);
               const used = Number(st.used || 0);
               if (tot <= 0) continue;
-              const stName = String(st.storage || "").trim();
+              const stName = String(st.storage || "").trim().toLowerCase();
               const stType = String(st.type || "").toLowerCase();
               if (st.shared === 1 && stName) {
-                if (seenSharedPools.has(stName)) continue;
-                seenSharedPools.add(stName);
+                if (globalSeenSharedPools.has(stName)) continue;
+                globalSeenSharedPools.add(stName);
+              } else {
+                const localKey = `${pnKey}:${stName}:${tot}`;
+                if (globalSeenLocalPools.has(localKey)) continue;
+                globalSeenLocalPools.add(localKey);
               }
               hasAnyPool = true;
               nodeStoragePoolCount++;

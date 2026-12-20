@@ -12921,7 +12921,7 @@ async function renderAdminConvoyOverview(c) {
           <a href="/admin/nodes" class="btn ghost small">Manage Nodes ${ico("arrowRight", "sm")}</a>
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
+        <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;max-height:276px;overflow-y:auto;padding-right:4px">
           ${nodeHealth.map(n => `
             <a href="/admin/nodes/${n.id}" class="k2-list-row">
               <div style="flex:1;min-width:0">

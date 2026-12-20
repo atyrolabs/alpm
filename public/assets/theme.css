@@ -5238,6 +5238,7 @@ html.convoy-light #profileConnectDiscordOAuthBtn {
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
   gap: 16px;
   margin-bottom: 20px;
+  align-items: start;
 }
 .convoy-card {
   background: #09090b;
